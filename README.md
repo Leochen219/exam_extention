@@ -36,7 +36,7 @@ Organize exam explanations and follow-up questions by topic within a single Chat
 
 - **自动归类**　点右侧目录里的题目，再用网页原生输入框发送文字追问。网页出现提问后，扩展会把这组问答归到发送时的题目。回复生成期间可以切到别的题。
 - **手动归类**　点「归类问答」，选择这组问答开头的提问和目标题目，再点「保存归类」。可改归到别题，也可选「取消归类」。列表缺少某条提问时，先滚动到那条消息。
-- **管理题目**　用「添加题目」补充题目，选中某题后可点击「重命名」。选「全部对话」可以看到按原顺序排列的所有问答。
+- **管理题目**　用「添加题目」补充题目，选中某题后可点击「重命名」或「删除题目」。删除后相关问答仍在「全部对话」中，并取消归类。题目较多时可向下滚动目录找到操作按钮。选「全部对话」可以看到按原顺序排列的所有问答。
 - **关闭目录**　点目录右上角的 `×` 恢复完整对话。需要时再点右侧「试卷目录」。如果想暂停整个扩展，可以在浏览器扩展管理页关掉它，再刷新聊天页面。
 
 ### 数据与常见情况
@@ -76,7 +76,7 @@ The built-in prompt uses this outline format.
 
 - **Automatic assignment** Select a topic and send a text follow-up from the site's chat input. Once your message appears, the extension assigns that Q&A to the topic selected at send time. You can switch topics while an answer is streaming.
 - **Manual assignment** Click **Assign Q&A (归类问答)**, pick the opening question and the target topic, then click **Save assignment (保存归类)**. You can reassign or unassign the Q&A. If a question is missing from the list, scroll to it in the conversation first.
-- **Manage topics** Use **Add topic (添加题目)** or select a topic and click **Rename (重命名)**. Click **All messages (全部对话)** to see the original conversation in order.
+- **Manage topics** Use **Add topic (添加题目)** or select a topic and click **Rename (重命名)** or **Delete topic (删除题目)**. Deleted topics' Q&A remain unassigned in **All messages (全部对话)**. Scroll down the panel to find the actions when there are many topics. Click **All messages** to see the original conversation in order.
 - **Close the panel** Click `×` to restore the full conversation and click **Exam Organizer (试卷目录)** to reopen it. To pause the extension, turn it off in your browser's extensions page and refresh the chat.
 
 ### Data and troubleshooting

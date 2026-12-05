@@ -77,11 +77,12 @@
           button('close', '×', { 'aria-label': '关闭目录' })),
         element('nav', { id: 'topics', 'aria-label': '题目' }),
         actionsRow(button('fill-outline', '填入大纲提示'), button('import', '导入所选大纲'), button('add', '添加题目'),
-          button('rename', '重命名'), button('assign', '归类问答')),
+          button('rename', '重命名'), button('delete', '删除题目'), button('assign', '归类问答')),
         form('outline-form', 'save-outline', '导入', label('outline-text', '每行一个题目，可编辑'),
           element('textarea', { id: 'outline-text', rows: '5', required: '' })),
         form('topic-form', 'save-topic', '保存', label('topic-name', '题目名称'),
           element('input', { id: 'topic-name', maxlength: '160', required: '' })),
+        form('delete-form', 'confirm-delete', '确认删除', element('p', { id: 'delete-description' })),
         form('assign-form', 'save-assignment', '保存归类', label('assign-message', '选择开头的提问'),
           element('select', { id: 'assign-message', required: '' }), label('assign-topic', '归到题目'),
           element('select', { id: 'assign-topic' }), element('p', {}, '找不到提问时，先滚动到该条消息。')),
@@ -91,11 +92,19 @@
     const nav = $('topics');
     const forms = [...root.querySelectorAll('form')];
     const assignmentForm = $('assign-form');
+    const deleteForm = $('delete-form');
+    const deleteDescription = $('delete-description');
     const messagePicker = $('assign-message');
     const topicPicker = $('assign-topic');
     let view;
     let listSignature;
     let renameId = '';
+    let deleteId = '';
+
+    function describeDeletion(topic) {
+      const description = `删除「${topic.name}」？相关问答仍在全部对话中，并会取消归类。`;
+      if (deleteDescription.textContent !== description) deleteDescription.textContent = description;
+    }
 
     function showForm(id, control) {
       for (const form of forms) form.hidden = form.id !== id;
@@ -125,6 +134,14 @@
       $('topic-name').value = topic.name;
       showForm('topic-form', 'topic-name');
       $('topic-name').select();
+    };
+    $('delete').onclick = () => {
+      const topic = view.state.topics.find(item => item.id === view.state.active);
+      if (!topic) return;
+      deleteId = topic.id;
+      describeDeletion(topic);
+      showForm('delete-form');
+      deleteForm.querySelector('[data-cancel]').focus();
     };
     function updateOptions(select, items) {
       const current = select.options;
@@ -174,6 +191,11 @@
       else actions.add([name]);
       cancel();
     };
+    deleteForm.onsubmit = event => {
+      event.preventDefault();
+      if (view.state.topics.some(topic => topic.id === deleteId)) actions.delete(deleteId);
+      cancel();
+    };
     assignmentForm.onsubmit = event => {
       event.preventDefault();
       const id = messagePicker.value;
@@ -191,9 +213,15 @@
       $('import').disabled = !ready || !selection;
       $('add').disabled = !ready;
       $('rename').disabled = !ready || !state.active;
+      $('delete').disabled = !ready || !state.active;
       $('assign').disabled = !ready || !thread?.groups.size || !state.topics.length;
       if ($('status').textContent !== status) $('status').textContent = status;
       if (!assignmentForm.hidden) updateAssignmentPickers();
+      if (!deleteForm.hidden) {
+        const topic = state.topics.find(item => item.id === deleteId);
+        if (!topic) cancel();
+        else describeDeletion(topic);
+      }
 
       const counts = new Map();
       for (const topic of Object.values(state.assignments)) {

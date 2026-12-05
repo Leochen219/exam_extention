@@ -41,6 +41,16 @@
         const topics = state.topics.map(topic => topic.id === operation.topicId ? { ...topic, name } : topic);
         return { ...state, topics };
       }
+      case 'delete': {
+        const { topicId } = operation;
+        if (!topicId || !hasTopic(topicId)) return state;
+        return {
+          ...state,
+          topics: state.topics.filter(topic => topic.id !== topicId),
+          assignments: Object.fromEntries(Object.entries(state.assignments).filter(([, topic]) => topic !== topicId)),
+          active: state.active === topicId ? '' : state.active
+        };
+      }
       case 'select':
         return (operation.topicId === '' || hasTopic(operation.topicId)) && operation.topicId !== state.active
           ? { ...state, active: operation.topicId } : state;

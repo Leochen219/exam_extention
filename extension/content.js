@@ -26,6 +26,7 @@
       edit({ type: 'add', topics });
     },
     rename(topicId, name) { edit({ type: 'rename', topicId, name }); },
+    delete(topicId) { edit({ type: 'delete', topicId }); },
     assign(messageId, topicId) { edit({ type: 'assign', messageId, topicId }); },
     notice
   });
