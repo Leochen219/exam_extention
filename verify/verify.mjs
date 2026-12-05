@@ -426,6 +426,8 @@ try {
     assert.equal(await page(`${editor}.innerText.trim()`), '');
     await click('fill-outline');
     const prompt = await page(`${editor}.innerText`);
+    assert.match(prompt, /只根据本条消息随附的文件/);
+    assert.match(prompt, /仅当本条消息随附流程图时/);
     assert.match(prompt, /原题号/);
     assert.match(prompt, /第 N 题 标题/);
     assert.equal(await page('window.fixtureDraft'), prompt);

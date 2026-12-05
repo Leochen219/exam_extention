@@ -59,7 +59,7 @@
       '<form data-chatgpt-composer data-composer-placement="home"><div data-composer-markdown contenteditable="true" role="textbox"></div></form>';
     document.body.prepend(home);
     const form = composer.closest('form');
-    form.setAttribute('data-chatgpt-composer', '');
+    form.dataset.threadFindComposer = 'true';
     form.dataset.composerPlacement = newChat ? 'home' : 'thread';
     composer.setAttribute('data-composer-markdown', '');
     composer.removeAttribute('id');

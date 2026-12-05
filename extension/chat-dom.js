@@ -4,10 +4,11 @@
   const roleSelector = '[data-message-author-role]';
   const composerSelector = '#prompt-textarea, textarea[data-testid="prompt-textarea"]';
   const turnSelector = '[data-testid^="conversation-turn-"], [data-turn="user"], [data-turn="assistant"], [data-turn="tool"]';
-  const threadForm = 'form[data-chatgpt-composer][data-composer-placement="thread"]';
+  const chatForm = 'form:is([data-chatgpt-composer], [data-thread-find-composer="true"])';
+  const threadForm = `${chatForm}[data-composer-placement="thread"]`;
   const chatEditor = '[data-composer-markdown][contenteditable="true"]';
   const threadComposer = `${threadForm} ${chatEditor}`;
-  const homeComposer = `form[data-chatgpt-composer][data-composer-placement="home"] ${chatEditor}`;
+  const homeComposer = `${chatForm}[data-composer-placement="home"] ${chatEditor}`;
   const timelineTurn = '[data-turn-key]';
   const timelineUser = '[data-user-message-bubble="true"]';
   const timelineResponse = '[data-chatgpt-assistant-response]';
