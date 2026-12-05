@@ -1,0 +1,14 @@
+{
+  "manifest_version": 3,
+  "name": "试卷目录（ChatGPT / Gemini）",
+  "version": "0.3.0",
+  "description": "在 ChatGPT 和 Gemini 的同一对话里按题目整理试卷讲解和追问。",
+  "permissions": ["storage"],
+  "background": { "service_worker": "storage.js" },
+  "content_scripts": [{
+    "matches": ["https://chatgpt.com/*", "https://chat.openai.com/*", "https://gemini.google.com/*"],
+    "js": ["model.js", "gemini-dom.js", "chat-dom.js", "panel.js", "content.js"],
+    "css": ["chat.css"],
+    "run_at": "document_idle"
+  }]
+}

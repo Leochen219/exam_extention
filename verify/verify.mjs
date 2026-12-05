@@ -1,0 +1,452 @@
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { isAbsolute, join, relative } from 'node:path';
+import { fileURLToPath } from 'node:url';
+
+const extension = fileURLToPath(new URL('../extension/', import.meta.url));
+const fixture = await readFile(new URL('./chat.html', import.meta.url));
+const browser = [process.argv[2], process.env.EXAM_BROWSER_PATH,
+  'C:/Program Files (x86)/Microsoft/Edge/Application/msedge.exe',
+  'C:/Program Files/Google/Chrome/Application/chrome.exe'].filter(Boolean).find(existsSync);
+assert(browser, '请传入 Edge / Chrome 的可执行文件路径');
+
+const profile = await mkdtemp(join(tmpdir(), 'exam-organizer-'));
+const browserLog = [];
+// Edge's Windows compatibility relaunch can lose the inherited DevTools pipe.
+const edgeStartup = process.platform === 'win32' && /(?:^|[\\/])msedge\.exe$/i.test(browser)
+  ? ['--edge-skip-compat-layer-relaunch'] : [];
+const child = spawn(browser, [
+  ...edgeStartup,
+  `--user-data-dir=${profile}`, '--headless=new', '--remote-debugging-pipe',
+  '--enable-unsafe-extension-debugging',
+  '--no-first-run', '--disable-background-networking', '--host-resolver-rules=MAP chatgpt.com ~NOTFOUND, MAP gemini.google.com ~NOTFOUND',
+  '--disable-component-update', '--disable-sync', 'about:blank'
+], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe', 'pipe', 'pipe'] });
+child.stdout.resume();
+child.stderr.on('data', bytes => browserLog.push(String(bytes)));
+child.stdio[3].on('error', error => browserLog.push(error.message));
+const exited = once(child, 'exit');
+const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+async function until(check, description, timeout = 7000) {
+  const limit = Date.now() + timeout;
+  while (Date.now() < limit) {
+    const result = await check();
+    if (result) return result;
+    await sleep(25);
+  }
+  throw new Error(`超时：${description}`);
+}
+
+let closeBrowser;
+try {
+  let sequence = 0;
+  let sessionId;
+  const pending = new Map();
+  const errors = [];
+  const origin = 'https://chatgpt.com';
+  const geminiOrigin = 'https://gemini.google.com';
+  const path = '/c/exam-fixture-a';
+  const requests = [];
+
+  function protocol(method, params = {}, session) {
+    const id = ++sequence;
+    return new Promise((resolve, reject) => {
+      const timeout = setTimeout(() => { pending.delete(id); reject(new Error(`CDP 超时：${method}`)); }, 8000);
+      pending.set(id, { resolve, reject, timeout });
+      child.stdio[3].write(`${JSON.stringify({ id, method, params, sessionId: session })}\0`);
+    });
+  }
+  const command = (method, params) => protocol(method, params, sessionId);
+
+  async function onMessage(message) {
+    const {id, method, result, error, params} = JSON.parse(message);
+    if (pending.has(id)) {
+      const { resolve, reject, timeout } = pending.get(id);
+      clearTimeout(timeout);
+      pending.delete(id);
+      if (error) reject(new Error(error.message));
+      else resolve(result);
+    }
+    if (method === 'Runtime.exceptionThrown') errors.push(params.exceptionDetails.exception?.description ?? params.exceptionDetails.text);
+    if (method === 'Fetch.requestPaused') {
+      const url = params.request.url;
+      const serve = params.resourceType === 'Document' && (url === `${origin}/` || url.startsWith(`${origin}/c/`) ||
+        /^https:\/\/gemini\.google\.com\/(?:u\/\d+\/)?app(?:\/[a-f0-9]{16})?(?:[/?#]|$)/.test(url));
+      requests.push([params.request.url, params.resourceType, serve]);
+      try {
+        await command('Fetch.fulfillRequest', {
+          requestId: params.requestId,
+          responseCode: serve ? 200 : 404,
+          responseHeaders: [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }],
+          body: serve ? fixture.toString('base64') : ''
+        });
+      } catch (failure) { errors.push(failure.message); }
+    }
+  }
+
+  let remaining = '';
+  child.stdio[4].setEncoding('utf8').on('data', bytes => {
+    const messages = (remaining + bytes).split('\0');
+    remaining = messages.pop();
+    for (const message of messages) if (message) void onMessage(message);
+  });
+
+  const version = await protocol('Browser.getVersion');
+  closeBrowser = () => child.stdio[3].write(`${JSON.stringify({ id: ++sequence, method: 'Browser.close' })}\0`);
+  const { id: extensionId } = await protocol('Extensions.loadUnpacked', { path: extension });
+  assert(extensionId, '浏览器应加载解压缩的扩展');
+  const { targetInfos } = await protocol('Target.getTargets');
+  const tab = targetInfos.find(target => target.type === 'page' && target.url === 'about:blank');
+  assert(tab, '浏览器应有一个空白页');
+  ({ sessionId } = await protocol('Target.attachToTarget', { targetId: tab.targetId, flatten: true }));
+
+  async function page(expression) {
+    const result = await command('Runtime.evaluate', { expression, returnByValue: true, awaitPromise: true });
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description || result.exceptionDetails.text);
+    return result.result.value;
+  }
+
+  const panel = `document.querySelector('#exam-organizer-host')?.shadowRoot`;
+  const control = id => `${panel}.getElementById(${JSON.stringify(id)})`;
+  const click = id => page(`${control(id)}.click()`);
+  const get = id => page(`${control(id)}.value`);
+  const fill = (id, value) => page(`(${control(id)}).value = ${JSON.stringify(value)}`);
+  const visible = () => page(`[...document.querySelectorAll('#thread article')].filter(node => getComputedStyle(node).display !== 'none').map(node => node.querySelector('[data-message-id]').dataset.messageId)`);
+  const topic = title => page(`[...${control('topics')}.querySelectorAll('button')].find(button => button.firstElementChild.textContent.trim() === ${JSON.stringify(title)}).click()`);
+  const selected = () => page(`${control('topics')}.querySelector('[aria-pressed="true"]')?.firstElementChild.textContent`);
+
+  async function expectVisible(ids) {
+    await until(async () => JSON.stringify(await visible()) === JSON.stringify(ids), `显示 ${ids.join(', ')}`);
+  }
+
+  async function typeIntoComposer(text, input) {
+    await page(`document.querySelector(${JSON.stringify(input)}).focus()`);
+    await command('Input.insertText', { text });
+  }
+
+  async function sendByClick(text, input = '#prompt-textarea', send = '[data-testid="send-button"]') {
+    await typeIntoComposer(text, input);
+    const {x, y} = await page(`(() => { const r = document.querySelector(${JSON.stringify(send)}).getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()`);
+    await command('Input.dispatchMouseEvent', { type: 'mousePressed', x, y, button: 'left', clickCount: 1 });
+    await command('Input.dispatchMouseEvent', { type: 'mouseReleased', x, y, button: 'left', clickCount: 1 });
+  }
+
+  async function sendByEnter(text, input = '#prompt-textarea') {
+    await typeIntoComposer(text, input);
+    await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+    await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  }
+
+  const first = '第 1 题 代数';
+  const second = '第 2 题 平面几何';
+  const all = '全部对话';
+  const original = ['original', 'outline'];
+  const q1 = ['u-2', 'a-u-2'];
+  const q2 = ['u-4', 'a-u-4'];
+  const q3 = ['u-6', 'a-u-6'];
+
+  await command('Runtime.enable');
+  await command('Fetch.enable', { patterns: [{urlPattern: '*'}] });
+  await command('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+  const navigation = await command('Page.navigate', { url: origin + path });
+  assert(!navigation.errorText, navigation.errorText);
+  try {
+    await until(async () => {
+      if (errors.length) throw new Error(errors.join('\n'));
+      return page(`Boolean(${panel}?.getElementById('topics'))`);
+    }, '扩展在测试页注入');
+  } catch (failure) {
+    console.error(JSON.stringify({ requests, page: await page(`({ url: location.href, title: document.title, ready: document.readyState, model: typeof ExamModel, extension: !!document.querySelector('#exam-organizer-host') })`) }));
+    throw failure;
+  }
+  console.log(`PASS ${version.product} 加载解压缩的扩展`);
+  await expectVisible(original);
+
+  await page(`(() => { const range = document.createRange(); range.selectNodeContents(document.querySelector('#outline')); getSelection().removeAllRanges(); getSelection().addRange(range); })()`);
+  await until(() => page(`!${control('import')}.disabled`), '选择试卷大纲');
+  await click('import');
+  assert.equal(await get('outline-text'), '第 1 题 代数\n第 2 题 几何\n第 3 题 概率');
+  await fill('outline-text', (await get('outline-text')).replace('第 2 题 几何', second));
+  await click('save-outline');
+  await until(() => page(`${control('topics')}.querySelectorAll('button').length === 4`), '导入编辑后的三道题');
+  await click('add');
+  await fill('topic-name', '附加题');
+  await click('save-topic');
+  await topic('附加题');
+  await click('rename');
+  await fill('topic-name', '选做题');
+  await click('save-topic');
+  assert.equal(await selected(), '选做题');
+  console.log('PASS 导入所选大纲，编辑识别结果，手动添加与改名');
+
+  await topic(first);
+  await expectVisible([]);
+  await sendByClick('模拟失败');
+  await expectVisible([]);
+  await sendByClick('第一题： 为什么  x = 6？');
+  await until(() => page(`document.querySelector('[data-message-id="a-u-2"] .answer-text')?.textContent === '正在推导…'`), '第一题回答流式输出');
+  await page(`window.originalFormula = document.querySelector('[data-message-id="a-u-2"] math')`);
+  await topic(second);
+  await expectVisible([]);
+  await until(() => page(`!document.querySelector('[data-testid="send-button"]').disabled`), '第一题生成结束');
+  await sendByEnter('第二题怎么证明？');
+  await expectVisible(q2);
+  await until(() => page(`!document.querySelector('[data-testid="send-button"]').disabled`), '第二题生成结束');
+  await topic(first);
+  await expectVisible(q1);
+  assert.equal(await page(`document.querySelector('[data-message-id="u-2"]').textContent`), '第一题： 为什么  x = 6？');
+  assert(await page(`window.originalFormula === document.querySelector('[data-message-id="a-u-2"] math') && window.originalFormula.getBoundingClientRect().width > 0`));
+  assert.equal(await page(`document.querySelector('[data-message-id="a-u-2"] code').textContent`), 'solve(x)');
+  await until(() => page(`document.querySelector('[data-message-id="a-u-2"] img').naturalWidth === 1`), '图片渲染');
+  await sendByEnter('回到第一题再追问');
+  await topic(second);
+  await until(() => page(`!document.querySelector('[data-testid="send-button"]').disabled`), '第一题再追问生成结束');
+  await expectVisible(q2);
+  await topic(first);
+  await expectVisible([...q1, ...q3]);
+  await topic(all);
+  await expectVisible([...original, ...q1, ...q2, ...q3]);
+  assert.equal(await page('location.pathname'), path);
+  console.log('PASS 原生点击/Enter、失败发送、生成期间切题、原文、时间顺序、同一对话、公式/图片/代码节点');
+
+  await click('assign');
+  await fill('assign-message', 'u-4');
+  await page(`${control('assign-message')}.dispatchEvent(new Event('change'))`);
+  const firstId = await page(`[...${control('assign-topic')}.options].find(option => option.textContent === ${JSON.stringify(first)}).value`);
+  await fill('assign-topic', firstId);
+  await click('save-assignment');
+  await topic(first);
+  await expectVisible([...q1, ...q2, ...q3]);
+  await click('assign');
+  await fill('assign-message', 'u-4');
+  await page(`${control('assign-message')}.dispatchEvent(new Event('change'))`);
+  const secondId = await page(`[...${control('assign-topic')}.options].find(option => option.textContent === ${JSON.stringify(second)}).value`);
+  await fill('assign-topic', secondId);
+  await click('save-assignment');
+  await expectVisible([...q1, ...q3]);
+  const beforeReload = await page('performance.timeOrigin');
+  await command('Page.reload');
+  await until(() => page(`performance.timeOrigin !== ${beforeReload} && ${control('topics')}?.querySelector('[aria-pressed="true"]')?.firstElementChild.textContent === ${JSON.stringify(first)}`), '刷新恢复目录');
+  assert.equal(await selected(), first);
+  await expectVisible([...q1, ...q3]);
+  await topic(second);
+  await expectVisible(q2);
+  assert(await page(`document.querySelector('[data-message-id="a-u-4"] math').getBoundingClientRect().width > 0`));
+  console.log('PASS 手动归类与纠正，刷新恢复后复核两题和公式');
+
+  await click('close');
+  await expectVisible([...original, ...q1, ...q2, ...q3]);
+  assert.equal(await page(`document.querySelector('main').hasAttribute('data-exam-organizer-rail')`), false);
+  await click('open');
+  await expectVisible(q2);
+  await page(`document.querySelector('[data-message-id="u-2"]').removeAttribute('data-message-author-role')`);
+  await expectVisible([...original, ...q1, ...q2, ...q3]);
+  assert.match(await page(`${control('status')}.textContent`), /识别/);
+  await page(`document.querySelector('[data-message-id="u-2"]').dataset.messageAuthorRole = 'user'`);
+  await expectVisible(q2);
+  await page(`(() => { const main = document.querySelector('main'); const layout = document.createElement('article');
+    layout.dataset.testid = 'conversation-turn-outer-layout'; main.before(layout); layout.append(main); })()`);
+  await until(async () => {
+    assert.deepEqual(errors, []);
+    return JSON.stringify(await visible()) === JSON.stringify([...original, ...q1, ...q2, ...q3]);
+  }, '遇到包住整个聊天区的未知结构时恢复全部原生消息');
+  await page(`(() => { const main = document.querySelector('main'); main.parentElement.replaceWith(main); })()`);
+  await expectVisible(q2);
+  await page(`fixtureNavigate('exam-fixture-b')`);
+  await expectVisible(original);
+  await until(() => page(`${control('topics')}.querySelectorAll('button').length === 1`), '另一对话的目录独立');
+  await page(`fixtureNavigate('exam-fixture-a')`);
+  await expectVisible(q2);
+  assert.equal(await selected(), second);
+  assert.deepEqual(errors, []);
+  console.log('PASS 关闭恢复、结构变化回退、修复后重新筛选、切换对话隔离');
+
+  const { data } = await command('Extensions.getStorageItems', { id: extensionId, storageArea: 'local' });
+  const storageKey = 'exam-organizer:v1:exam-fixture-a';
+  assert.deepEqual(Object.keys(data), [storageKey]);
+  assert.deepEqual(Object.keys(data[storageKey]).sort(), ['active', 'assignments', 'open', 'revision', 'topics']);
+  assert.deepEqual(data[storageKey].assignments, { 'u-2': firstId, 'u-4': secondId, 'u-6': firstId });
+  assert(!JSON.stringify(data).includes('第一题： 为什么'));
+  console.log('PASS 实际扩展存储仅保存目录、已确认的归属和界面状态');
+
+  const timelinePath = '/c/exam-fixture-timeline';
+  const timelineComposer = '[data-composer-placement="thread"] [data-composer-markdown]';
+  const timelineSend = '[data-composer-placement="thread"] button[type="submit"]';
+  const outlineSelection = `(() => { const range = document.createRange(); range.selectNodeContents(document.querySelector('#outline')); getSelection().removeAllRanges(); getSelection().addRange(range); })()`;
+  const visibleTimeline = () => page(`[...document.querySelectorAll('#thread [data-fixture-id]')].filter(node => node.getClientRects().length).map(node => node.dataset.fixtureId)`);
+  const expectTimeline = ids => until(async () => JSON.stringify(await visibleTimeline()) === JSON.stringify(ids), `新结构下显示 ${ids.join(', ')}`);
+
+  await command('Page.navigate', { url: origin + timelinePath });
+  await until(() => page(`location.pathname === ${JSON.stringify(timelinePath)} && Boolean(document.querySelector('#outline') && ${control('topics')})`), '新聊天页面加载');
+  await page(outlineSelection);
+  await until(() => page(`!${control('import')}.disabled`), '从当前 ChatGPT 页面结构导入大纲');
+  await click('import');
+  await click('save-outline');
+  await topic(first);
+  await expectTimeline([]);
+
+  await page(`document.querySelector(${JSON.stringify(timelineComposer)}).focus()`);
+  await command('Input.insertText', { text: '新结构的第 1 题追问' });
+  const sendPosition = await page(`(() => { const r = document.querySelector(${JSON.stringify(timelineSend)}).getBoundingClientRect(); return {x:r.x+r.width/2,y:r.y+r.height/2}; })()`);
+  await command('Input.dispatchMouseEvent', { type: 'mousePressed', ...sendPosition, button: 'left', clickCount: 1 });
+  await command('Input.dispatchMouseEvent', { type: 'mouseReleased', ...sendPosition, button: 'left', clickCount: 1 });
+  await until(() => page(`document.querySelector('[data-fixture-id="a-u-2"] .answer-text')?.textContent === '正在推导…'`), '新结构的回答正在生成');
+  await topic('第 2 题 几何');
+  await expectTimeline([]);
+  await until(() => page(`!document.querySelector(${JSON.stringify(timelineSend)}).disabled`), '新结构的第 1 题回答完成');
+  await page(`document.querySelector(${JSON.stringify(timelineComposer)}).focus()`);
+  await command('Input.insertText', { text: '新结构的第 2 题追问' });
+  await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
+  await expectTimeline(q2);
+  await until(() => page(`!document.querySelector(${JSON.stringify(timelineSend)}).disabled`), '新结构的第 2 题回答完成');
+  await topic(first);
+  await expectTimeline(q1);
+  assert(await page(`document.querySelector('[data-fixture-id="a-u-2"] math').getBoundingClientRect().width > 0`));
+  const timelineBeforeReload = await page('performance.timeOrigin');
+  await command('Page.reload');
+  await until(() => page(`performance.timeOrigin !== ${timelineBeforeReload} && ${control('topics')}?.querySelector('[aria-pressed="true"]')?.firstElementChild.textContent === ${JSON.stringify(first)}`), '刷新恢复新聊天页面的目录');
+  await expectTimeline(q1);
+  assert(await page(`document.querySelector('[data-fixture-id="a-u-2"] math').getBoundingClientRect().width > 0`));
+  await topic(all);
+  await expectTimeline([...original, ...q1, ...q2]);
+  assert.deepEqual(errors, []);
+  console.log('PASS 当前 ChatGPT 页面结构的范围识别、原生发送、生成期间切题、公式与刷新恢复');
+
+  await page(`(() => {
+    window.parkedTimelineTurn = document.querySelector('[data-turn-key="u-4"]').closest('[data-virtualized-turn]');
+    window.parkedTimelineTurn.remove();
+  })()`);
+  await topic('第 2 题 几何');
+  await expectTimeline([]);
+  assert.equal(await page(`${control('topics')}.querySelector('[aria-pressed="true"]').lastElementChild.textContent`), '1');
+  assert.match(await page(`${control('status')}.textContent`), /滚动/);
+  await page(`document.querySelector('#thread').append(window.parkedTimelineTurn)`);
+  await expectTimeline(q2);
+  assert.equal(await page(`${control('topics')}.querySelector('[aria-pressed="true"]').lastElementChild.textContent`), '1');
+  await until(() => page(`!${control('status')}.textContent.includes('滚动')`), '重新挂载后清除滚动提示');
+  console.log('PASS 屏幕外问答延迟挂载时目录计数不变，重新挂载后恢复显示');
+
+  await page(`window.parkedTimelineTurn.remove()`);
+  await topic('第 2 题 几何');
+  await expectTimeline([]);
+  await click('assign');
+  assert.equal(await page(`[...${control('assign-message')}.options].some(option => option.value === 'u-4')`), false);
+  await fill('assign-message', 'u-2');
+  await page(`${control('assign-message')}.dispatchEvent(new Event('change'))`);
+  const timelineFirstId = await get('assign-topic');
+  const timelineSecondId = await page(`[...${control('assign-topic')}.options].find(option => option.textContent === '第 2 题 几何').value`);
+  await fill('assign-topic', timelineSecondId);
+  await page(`document.querySelector('#thread').append(window.parkedTimelineTurn)`);
+  await until(() => page(`[...${control('assign-message')}.options].some(option => option.value === 'u-4')`), '归类表单打开后新挂载的问答进入列表');
+  assert.equal(await get('assign-message'), 'u-2');
+  assert.equal(await get('assign-topic'), timelineSecondId);
+  await fill('assign-message', 'u-4');
+  await page(`${control('assign-message')}.dispatchEvent(new Event('change'))`);
+  await fill('assign-topic', timelineFirstId);
+  await click('save-assignment');
+  await topic(first);
+  await expectTimeline([...q1, ...q2]);
+  console.log('PASS 手动归类列表随原生问答挂载更新，保留已有选择并正确保存新选问答');
+
+  const geminiId = '0123456789abcdef';
+  const geminiPath = `/u/1/app/${geminiId}`;
+  const geminiURL = geminiOrigin + geminiPath;
+  const geminiInput = 'input-area-v2 rich-textarea [contenteditable="true"]';
+  const geminiSend = 'input-area-v2 gem-icon-button.submit button';
+  const geminiSecond = '第 2 题 几何';
+  const geminiVisible = () => page(`[...document.querySelectorAll('#chat-history [data-fixture-id]')].filter(node => node.getClientRects().length).map(node => node.dataset.fixtureId)`);
+  const expectGemini = ids => until(async () => JSON.stringify(await geminiVisible()) === JSON.stringify(ids), `Gemini 显示 ${ids.join(', ')}`);
+  const geminiFinished = () => until(() => page(`!document.querySelector(${JSON.stringify(geminiSend)}).disabled`), 'Gemini 回答生成结束');
+  await command('Page.navigate', { url: geminiURL });
+  await until(() => page(`location.pathname === ${JSON.stringify(geminiPath)} && Boolean(document.querySelector('#outline') && ${control('topics')})`), 'Gemini 聊天页面和扩展加载');
+  await page(outlineSelection);
+  await until(() => page(`!${control('import')}.disabled`), 'Gemini 识别选中的原生大纲');
+  await click('import');
+  await click('save-outline');
+  await topic(first);
+  await expectGemini([]);
+  const geminiOriginalText = 'Gemini 第 1 题： 为什么  x = 6？';
+  await sendByClick(geminiOriginalText, geminiInput, geminiSend);
+  await until(() => page(`document.querySelector('[data-fixture-id="a-u-2"] .answer-text')?.textContent === '正在推导…'`), 'Gemini 第 1 题回答正在生成');
+  await topic(geminiSecond);
+  await expectGemini([]);
+  await geminiFinished();
+  await sendByEnter('Gemini 第 2 题追问', geminiInput);
+  await expectGemini(q2);
+  await geminiFinished();
+  await topic(first);
+  await expectGemini(q1);
+  assert.equal(await page(`document.querySelector('[data-fixture-id="u-2"]').textContent`), geminiOriginalText);
+  await sendByEnter('Gemini 回到第 1 题再追问', geminiInput);
+  await expectGemini([...q1, ...q3]);
+  await geminiFinished();
+  await topic(all);
+  await expectGemini([...original, ...q1, ...q2, ...q3]);
+  await topic(first);
+  const geminiBeforeReload = await page('performance.timeOrigin');
+  await command('Page.reload');
+  await until(() => page(`performance.timeOrigin !== ${geminiBeforeReload} && ${control('topics')}?.querySelector('[aria-pressed="true"]')?.firstElementChild.textContent === ${JSON.stringify(first)}`), 'Gemini 刷新恢复目录');
+  await expectGemini([...q1, ...q3]);
+  assert(await page(`document.querySelector('[data-fixture-id="a-u-6"] math').getBoundingClientRect().width > 0`));
+  await topic(geminiSecond);
+  await expectGemini(q2);
+  await click('close');
+  await expectGemini([...original, ...q1, ...q2, ...q3]);
+  await click('open');
+  await expectGemini(q2);
+  await page(`document.querySelector('#chat-history .conversation-container').id = ''`);
+  await expectGemini([...original, ...q1, ...q2, ...q3]);
+  assert.match(await page(`${control('status')}.textContent`), /识别/);
+  await page(`document.querySelector('#chat-history .conversation-container').id = '0000000000000000'`);
+  await expectGemini(q2);
+  const { data: geminiData } = await command('Extensions.getStorageItems', { id: extensionId, storageArea: 'local' });
+  assert.deepEqual(geminiData[storageKey], data[storageKey]);
+  const gemSaved = geminiData[`exam-organizer:v1:gemini:1:${geminiId}`];
+  assert.equal(Object.keys(gemSaved.assignments).length, 3);
+  assert(!JSON.stringify(gemSaved).includes('为什么'));
+  await command('Page.navigate', { url: `${geminiOrigin}/u/2/app/${geminiId}` });
+  await until(() => page(`location.pathname.startsWith('/u/2/') && ${control('status')}?.textContent.includes('选中试卷大纲')`), 'Gemini 不同账号的同名会话目录独立');
+  assert.equal(await page(`${control('topics')}.querySelectorAll('button').length`), 1);
+  assert.deepEqual(errors, []);
+  console.log('PASS Gemini 导入、原生发送、流式切题、同一对话、公式与刷新、关闭回退、站点和账号数据隔离');
+
+  for (const [site, url, input] of [
+    ['ChatGPT', `${origin}/`, '[data-composer-placement="home"] [data-composer-markdown]'],
+    ['Gemini', `${geminiOrigin}/u/1/app`, geminiInput]
+  ]) {
+    await command('Page.navigate', { url });
+    const editor = `([...document.querySelectorAll(${JSON.stringify(input)})].find(node => node.getClientRects().length))`;
+    await until(() => page(`location.href === ${JSON.stringify(url)} && !!${control('fill-outline')}`), `${site} 首页显示填入大纲提示按钮`);
+    assert.equal(await page(`${editor}.innerText.trim()`), '');
+    await click('fill-outline');
+    const prompt = await page(`${editor}.innerText`);
+    assert.match(prompt, /原题号/);
+    assert.match(prompt, /第 N 题 标题/);
+    assert.equal(await page('window.fixtureDraft'), prompt);
+    assert.equal(await page(`document.querySelector('[data-fixture-attachment]').textContent`), 'sample-math-exam.pdf');
+    assert.equal(await page(`document.querySelectorAll('[data-fixture-id]').length`), 0);
+
+    const draft = '保留我自己写好的草稿';
+    await page(`${editor}.textContent = ${JSON.stringify(draft)}`);
+    await click('fill-outline');
+    assert.equal(await page(`${editor}.innerText`), draft);
+    console.log(`PASS ${site} 上传附件后可一键填入提示，保留自写草稿和附件，发送仍由原生按钮控制`);
+  }
+} catch (error) {
+  if (browserLog.length) console.error(browserLog.join('').slice(-2800));
+  throw error;
+} finally {
+  closeBrowser?.();
+  await Promise.race([exited, sleep(1000)]);
+  if (child.exitCode === null) child.kill();
+  const relativeProfile = relative(tmpdir(), profile);
+  if (/^exam-organizer-[a-z0-9]+$/i.test(relativeProfile) && !isAbsolute(relativeProfile)) {
+    await rm(profile, { recursive: true, force: true, maxRetries: 4, retryDelay: 100 }).catch(() => {});
+  }
+}

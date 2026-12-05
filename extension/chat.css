@@ -1,0 +1,10 @@
+[data-exam-organizer-hidden] {
+  display: none !important;
+}
+
+@media (min-width: 960px) {
+  main[data-exam-organizer-rail] {
+    box-sizing: border-box !important;
+    padding-inline-end: 326px !important;
+  }
+}

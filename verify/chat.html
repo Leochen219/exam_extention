@@ -1,0 +1,198 @@
+<!doctype html>
+<html lang="zh-CN">
+<meta charset="utf-8">
+<title>试卷目录 · 本地验收页</title>
+<style>
+  body { margin: 0; font: 16px system-ui; background: #f8faf9; color: #18201d; }
+  main { min-height: 100vh; box-sizing: border-box; }
+  #thread, #chat-history, form { width: min(680px, 92%); margin: auto; }
+  chat-window, input-area-v2, rich-textarea, gem-icon-button { display: block; }
+  article { background: white; border-radius: 12px; margin: 20px 0; padding: 18px; }
+  #thread { padding: 1px 0; }
+  [contenteditable] { border: 1px solid #a4aca9; border-radius: 10px; padding: 12px; background: white; white-space: pre-wrap; }
+  form button { margin: 8px 0 24px; }
+</style>
+<main>
+  <section id="thread" aria-label="消息"></section>
+  <form>
+    <div id="prompt-textarea" contenteditable="true" role="textbox" aria-label="向 ChatGPT 发送消息"></div>
+    <button type="submit" id="composer-submit-button" data-testid="send-button">发送</button>
+  </form>
+</main>
+<script>
+  const thread = document.querySelector('#thread');
+  const composer = document.querySelector('#prompt-textarea');
+  const send = document.querySelector('[data-testid="send-button"]');
+  const conversation = () => location.pathname.split('/').at(-1);
+  const gemini = location.hostname === 'gemini.google.com';
+  const newChat = gemini ? /\/app\/?$/.test(location.pathname) : location.pathname === '/';
+  const timeline = conversation() === 'exam-fixture-timeline' || (newChat && !gemini);
+  const load = () => JSON.parse(localStorage.getItem(`fixture:${conversation()}`) || '[]');
+  const save = messages => localStorage.setItem(`fixture:${conversation()}`, JSON.stringify(messages));
+  let messages;
+
+  if (gemini) {
+    const chat = document.createElement('chat-window');
+    const form = composer.closest('form');
+    const inputArea = document.createElement('input-area-v2');
+    const editor = document.createElement('rich-textarea');
+    const sendControl = document.createElement('gem-icon-button');
+    sendControl.className = 'send-button submit';
+    thread.id = 'chat-history';
+    composer.removeAttribute('id');
+    composer.setAttribute('aria-label', '为 Gemini 输入提示');
+    send.removeAttribute('id');
+    send.removeAttribute('data-testid');
+    send.setAttribute('aria-label', '发送');
+    editor.append(composer);
+    sendControl.append(send);
+    inputArea.append(editor, sendControl);
+    form.append(inputArea);
+    document.querySelector('main').append(chat);
+    chat.append(thread, form);
+  }
+
+  if (timeline) {
+    const home = document.createElement('main');
+    home.hidden = true;
+    home.innerHTML = '<div data-user-message-bubble="true">切换前的主页占位</div>' +
+      '<form data-chatgpt-composer data-composer-placement="home"><div data-composer-markdown contenteditable="true" role="textbox"></div></form>';
+    document.body.prepend(home);
+    const form = composer.closest('form');
+    form.setAttribute('data-chatgpt-composer', '');
+    form.dataset.composerPlacement = newChat ? 'home' : 'thread';
+    composer.setAttribute('data-composer-markdown', '');
+    composer.removeAttribute('id');
+    send.removeAttribute('id');
+    send.removeAttribute('data-testid');
+    send.setAttribute('aria-label', 'Send');
+  }
+
+  if (newChat) {
+    const attachment = document.createElement('span');
+    attachment.setAttribute('data-fixture-attachment', '');
+    attachment.textContent = 'sample-math-exam.pdf';
+    composer.closest('form').prepend(attachment);
+    composer.addEventListener('input', () => { window.fixtureDraft = composer.innerText; });
+  }
+
+  function append(message) {
+    const article = document.createElement('article');
+    const body = document.createElement('div');
+    body.dataset.fixtureId = message.id;
+    if (!timeline && !gemini) {
+      article.dataset.testid = `conversation-turn-${thread.children.length + 1}`;
+      article.dataset.turn = message.role;
+      body.dataset.messageAuthorRole = message.role;
+      body.dataset.messageId = message.id;
+    }
+    body.className = 'whitespace-pre-wrap';
+    body.textContent = message.text;
+    if (message.role === 'assistant') {
+      body.innerHTML = '<p class="answer-text"></p><math data-fixture-formula><mfrac><mi>x</mi><mn>2</mn></mfrac><mo>=</mo><mn>3</mn></math>' +
+        '<img alt="几何图" width="18" height="12" src="data:image/gif;base64,R0lGODlhAQABAIAAAAAAAP///yH5BAEAAAAALAAAAAABAAEAAAIBRAA7">' +
+        '<pre><code>solve(x)</code></pre>';
+      body.querySelector('p').textContent = message.text;
+      if (message.id === 'outline') {
+        const outline = document.createElement('ol');
+        outline.id = 'outline';
+        for (const title of ['第 1 题 代数', '第 2 题 几何', '第 3 题 概率']) {
+          const item = document.createElement('li');
+          item.textContent = title;
+          outline.append(item);
+        }
+        body.append(outline);
+      }
+    }
+    article.append(body);
+    if (gemini) {
+      if (message.role === 'user') {
+        const row = document.createElement('div');
+        row.className = 'conversation-container';
+        row.id = (message.id === 'original' ? 0 : Number(message.id.slice(2))).toString(16).padStart(16, '0');
+        const query = document.createElement('user-query');
+        const queryText = document.createElement('div');
+        queryText.className = 'query-text';
+        const label = document.createElement('h5');
+        label.textContent = '你说';
+        body.classList.add('query-text-line');
+        queryText.append(label, body);
+        article.append(queryText);
+        query.append(article);
+        row.append(query);
+        thread.append(row);
+      } else {
+        const response = document.createElement('model-response');
+        response.append(article);
+        thread.lastElementChild.append(response);
+      }
+    } else if (!timeline) thread.append(article);
+    else if (message.role === 'user') {
+      const virtual = document.createElement('div');
+      virtual.setAttribute('data-virtualized-turn', '');
+      const turn = document.createElement('div');
+      turn.dataset.turnKey = message.id;
+      article.dataset.chatgptSearchMessageIds = message.id;
+      body.dataset.userMessageBubble = 'true';
+      turn.append(article);
+      virtual.append(turn);
+      thread.append(virtual);
+    } else {
+      article.setAttribute('data-chatgpt-assistant-response', '');
+      thread.lastElementChild.querySelector('[data-turn-key]').append(article);
+    }
+    return body;
+  }
+
+  function openConversation() {
+    messages = load();
+    if (!messages.length && !newChat) {
+      messages = [{id: 'original', role: 'user', text: '请讲解这份试卷。'}, {id: 'outline', role: 'assistant', text: '试卷大纲'}];
+    }
+    thread.replaceChildren();
+    messages.forEach(append);
+  }
+
+  window.fixtureNavigate = (id, delay = 120) => {
+    history.pushState({}, '', `/c/${id}`);
+    setTimeout(openConversation, delay);
+  };
+
+  function submit(event) {
+    event.preventDefault();
+    const original = composer.innerText;
+    if (!original.trim() || send.disabled) return;
+    composer.replaceChildren();
+    if (original === '模拟失败') return;
+    send.disabled = true;
+    const id = `u-${messages.length}`;
+    const role = 'user';
+    setTimeout(() => {
+      const user = {id, role, text: original};
+      messages.push(user);
+      append(user);
+      save(messages);
+    }, 100);
+    setTimeout(() => {
+      const reply = {id: `a-${id}`, role: 'assistant', text: '正在推导…'};
+      messages.push(reply);
+      const articleText = append(reply).querySelector('p');
+      setTimeout(() => {
+        reply.text = `回答 ${original}`;
+        articleText.textContent = reply.text;
+        save(messages);
+        send.disabled = false;
+      }, 750);
+    }, 200);
+  }
+
+  composer.closest('form').addEventListener('submit', submit);
+  composer.addEventListener('keydown', event => {
+    if (event.key === 'Enter' && !event.shiftKey && !event.isComposing) {
+      event.preventDefault();
+      composer.closest('form').requestSubmit();
+    }
+  });
+  openConversation();
+</script>
+</html>

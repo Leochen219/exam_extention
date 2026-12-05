@@ -1,0 +1,218 @@
+(() => {
+  'use strict';
+
+  const outlinePrompt = '请根据我上传的材料整理目录。试卷 PDF 保留原题号，每题写一个简短标题；流程图按顺序列出主要步骤和判断分支，编号与试卷题号错开。每项单独一行，格式为「第 N 题 标题」。标题用简短文字，只输出目录。读不清的地方标为「待确认」。';
+
+  let conversation;
+  let standaloneOpen = true;
+  let lastThread = null;
+  let previous = { hidden: new Set(), main: null };
+  let intent = null;
+  let selection = '';
+  let status = '';
+  let statusTimer;
+  let frame;
+
+  const panel = ExamPanel.create({
+    toggle(open) {
+      if (conversation?.key) edit({ type: 'open', open });
+      else { standaloneOpen = open; paint(); }
+    },
+    select(topicId) { edit({ type: 'select', topicId }); },
+    fillOutlinePrompt,
+    add(names) {
+      const topics = names.map(name => ({ id: crypto.randomUUID(), name }));
+      selection = '';
+      edit({ type: 'add', topics });
+    },
+    rename(topicId, name) { edit({ type: 'rename', topicId, name }); },
+    assign(messageId, topicId) { edit({ type: 'assign', messageId, topicId }); },
+    notice
+  });
+
+  function queuePaint() {
+    if (frame) return;
+    frame = requestAnimationFrame(() => { frame = null; paint(); });
+  }
+
+  function notice(message) {
+    status = message;
+    clearTimeout(statusTimer);
+    statusTimer = setTimeout(() => { status = ''; queuePaint(); }, 5500);
+    queuePaint();
+  }
+
+  function fillOutlinePrompt() {
+    const input = ExamChat.composer();
+    if (!input || input.disabled || input.readOnly) return notice('请先打开可编辑的聊天输入框。');
+    if (ExamChat.normalize(ExamChat.text(input))) return notice('已保留输入框里原有的草稿。');
+    input.focus();
+    if (document.activeElement !== input || ExamChat.normalize(ExamChat.text(input))) return notice('请在空白的聊天输入框中填写。');
+
+    document.execCommand('insertText', false, outlinePrompt);
+    const filled = ExamChat.normalize(ExamChat.text(input)) === outlinePrompt;
+    notice(filled ? '大纲提示已填入，请确认后发送。' : '页面未能填入大纲提示，请使用原生输入框。');
+  }
+
+  function switchConversation(key) {
+    if (conversation?.key === key) return;
+    const stale = lastThread?.groups ?? conversation?.stale;
+    const current = { key, stale, base: ExamModel.empty(), pending: [], ready: false, failed: false };
+    conversation = current;
+    lastThread = null;
+    intent = null;
+    selection = '';
+    status = '';
+    panel.cancel();
+    previous = ExamChat.filter(null, null, previous);
+    if (!key) return;
+
+    chrome.storage.local.get(key).then(result => {
+      if (conversation !== current) return;
+      receive(current, result[key]);
+      current.ready = true;
+      queuePaint();
+    }).catch(() => {
+      if (conversation !== current) return;
+      current.failed = true;
+      queuePaint();
+    });
+  }
+
+  function receive(current, saved) {
+    const state = ExamModel.read(saved);
+    if (state.revision >= current.base.revision) current.base = state;
+  }
+
+  function viewState(current) {
+    return current.pending.reduce(ExamModel.apply, current.base);
+  }
+
+  function edit(operation, redraw = true) {
+    const current = conversation;
+    if (!current?.ready || current.key !== ExamChat.key()) return;
+    current.pending.push(operation);
+    if (redraw) paint();
+    chrome.runtime.sendMessage({ type: 'exam-organizer:update', key: current.key, operation }).then(result => {
+      if (!result?.state) throw new Error('Local storage update failed');
+      receive(current, result.state);
+    }).catch(() => {
+      if (conversation === current) notice('本地保存失败，请重试。');
+    }).finally(() => {
+      current.pending = current.pending.filter(item => item !== operation);
+      if (conversation === current) queuePaint();
+    });
+  }
+
+  function recognize(current) {
+    if (!current.key) return null;
+    const thread = ExamChat.read();
+    if (!thread) return null;
+    // Single-page navigation can change the URL while the old thread is still mounted.
+    if (current.stale && [...thread.groups].some(([id, group]) => current.stale.get(id)?.user === group.user)) return null;
+    current.stale = null;
+    return thread;
+  }
+
+  function confirmSend(thread, current) {
+    if (!intent || !thread || !current.ready) return;
+    if (Date.now() > intent.expires) { intent = null; return; }
+    const newGroups = [...thread.groups.values()].filter(group => !intent.seen.has(group.id));
+    if (!newGroups.length) return;
+    const message = newGroups[0];
+    const text = ExamChat.normalize(ExamChat.userText(message));
+    if (!text) return;
+    if (newGroups.length === 1 && text === intent.text) {
+      edit({ type: 'assign', messageId: message.id, topicId: intent.topicId, onlyIfUnassigned: true }, false);
+    } else {
+      notice('这次提问的归属未确认，可以手动归类。');
+    }
+    intent = null;
+  }
+
+  function paint() {
+    switchConversation(ExamChat.key());
+    const current = conversation;
+    const thread = recognize(current);
+    if (thread) lastThread = thread;
+    confirmSend(thread, current);
+    const state = current.key ? viewState(current) : { ...ExamModel.empty(), open: standaloneOpen };
+    previous = ExamChat.filter(current.ready ? thread : null, state, previous);
+    let message = status;
+    if (!current.key) message ||= `在 ${ExamChat.siteName} 上传试卷后，可一键填入大纲提示。`;
+    else if (current.failed) message = '无法读取本地目录，已显示完整对话。';
+    else if (!current.ready) message = '正在加载本地目录…';
+    else if (!thread) message = '暂时无法识别聊天结构，已显示完整对话。';
+    else if (!message && !state.topics.length) message = '选中试卷大纲里的题目后导入，也可以手动添加。';
+    else if (!message && state.active && ![...thread.groups.keys()].some(id => state.assignments[id] === state.active)) {
+      message = Object.values(state.assignments).includes(state.active)
+        ? '此题有已归类的问答。可滚动聊天区查找。'
+        : '此题暂无问答。可在原生输入框追问，或归类已有问答。';
+    }
+    panel.render({ state, ready: current.ready, thread, selection, status: message });
+  }
+
+  function rememberSend(input) {
+    switchConversation(ExamChat.key());
+    intent = null;
+    if (!conversation.ready) return;
+    const state = viewState(conversation);
+    if (!state.open || !state.active) return;
+    const thread = recognize(conversation);
+    const text = ExamChat.normalize(ExamChat.text(input));
+    if (!thread || !text) return;
+    intent = { topicId: state.active, seen: new Set(thread.groups.keys()), text, expires: Date.now() + 120_000 };
+  }
+
+  document.addEventListener('click', event => {
+    if (!event.isTrusted || !event.target?.closest?.('button')) return;
+    const input = ExamChat.composer();
+    if (input && ExamChat.isComposerSend(event.target, input)) rememberSend(input);
+  }, true);
+
+  document.addEventListener('keydown', event => {
+    if (!event.isTrusted || event.key !== 'Enter' || event.isComposing || event.keyCode === 229 ||
+        event.repeat || event.shiftKey || event.ctrlKey || event.altKey || event.metaKey) return;
+    const input = ExamChat.composer();
+    if (input?.contains(event.target) && ExamChat.hasSendButton(input)) rememberSend(input);
+  }, true);
+
+  document.addEventListener('selectionchange', () => {
+    const selected = window.getSelection();
+    if (!selected || selected.isCollapsed || !lastThread || conversation.key !== ExamChat.key()) return;
+    const inTurn = node => lastThread.turns.some(turn => turn.element.contains(node));
+    const inPanel = node => panel.host.shadowRoot.contains(node) || panel.host.contains(node);
+    if (inPanel(selected.anchorNode) || inPanel(selected.focusNode)) return;
+    selection = inTurn(selected.anchorNode) && inTurn(selected.focusNode)
+      ? selected.toString().slice(0, 30_000).trim() : '';
+    queuePaint();
+  });
+
+  document.addEventListener('pointerdown', event => {
+    if (!selection || event.composedPath().includes(panel.host)) return;
+    selection = '';
+    queuePaint();
+  }, true);
+
+  chrome.storage.onChanged.addListener((changes, area) => {
+    if (area !== 'local' || !conversation?.key || !Object.hasOwn(changes, conversation.key)) return;
+    receive(conversation, changes[conversation.key].newValue);
+    queuePaint();
+  });
+
+  new MutationObserver(records => {
+    if (intent || records.some(record => record.type !== 'characterData')) queuePaint();
+  }).observe(document.body, {
+    childList: true, subtree: true, characterData: true, attributes: true,
+    attributeFilter: ['data-message-author-role', 'data-message-id', 'data-testid', 'data-turn', 'id', 'contenteditable',
+      'data-turn-key', 'data-user-message-bubble', 'data-chatgpt-assistant-response', 'data-composer-placement']
+  });
+  window.addEventListener('popstate', queuePaint);
+  window.addEventListener('pageshow', queuePaint);
+  setInterval(() => {
+    if (conversation?.key !== ExamChat.key()) queuePaint();
+    if (intent && Date.now() > intent.expires) intent = null;
+  }, 350);
+
+  paint();
+})();
