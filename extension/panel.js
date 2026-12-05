@@ -71,9 +71,9 @@
     sheet.replaceSync(styles);
     root.adoptedStyleSheets = [sheet];
     root.append(element('div', { class: 'shell' },
-      button('open', '试卷目录', { hidden: '' }),
+      button('open', '主题导航', { hidden: '' }),
       element('aside', { id: 'panel', 'aria-labelledby': 'panel-title' },
-        element('header', {}, element('h2', { id: 'panel-title' }, '试卷目录'),
+        element('header', {}, element('h2', { id: 'panel-title' }, '主题导航'),
           button('close', '×', { 'aria-label': '关闭目录' })),
         element('nav', { id: 'topics', 'aria-label': '题目' }),
         actionsRow(button('fill-outline', '填入大纲提示'), button('import', '导入所选大纲'), button('add', '添加题目'),

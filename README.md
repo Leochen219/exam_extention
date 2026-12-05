@@ -13,7 +13,7 @@ Organize exam explanations and follow-up questions by topic within a single Chat
 1. 在 [GitHub 仓库](https://github.com/Leochen219/exam_extention) 点击 **Code → Download ZIP**，下载后解压。
 2. 在 Edge 地址栏打开 `edge://extensions`，或在 Chrome 地址栏打开 `chrome://extensions`。
 3. 开启「开发人员模式」，点击「加载解压缩的扩展」，选择解压出来的 **`extension` 子文件夹**。这个文件夹里应直接看得到 `manifest.json`。
-4. 刷新已打开的 ChatGPT 或 Gemini 网页，右侧会显示「试卷目录」。
+4. 刷新已打开的 ChatGPT 或 Gemini 网页，右侧会显示「主题导航」面板。
 
 更新时，把新版文件解压到原来加载的 `extension` 路径。在扩展管理页点扩展卡片的「重新加载」，再刷新聊天网页。 [Edge 安装说明](https://learn.microsoft.com/en-us/microsoft-edge/extensions/getting-started/extension-sideloading) · [Chrome 安装说明](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked)
 
@@ -37,7 +37,7 @@ Organize exam explanations and follow-up questions by topic within a single Chat
 - **自动归类**　点右侧目录里的题目，再用网页原生输入框发送文字追问。网页出现提问后，扩展会把这组问答归到发送时的题目。回复生成期间可以切到别的题。
 - **手动归类**　点「归类问答」，选择这组问答开头的提问和目标题目，再点「保存归类」。可改归到别题，也可选「取消归类」。列表缺少某条提问时，先滚动到那条消息。
 - **管理题目**　用「添加题目」补充题目，选中某题后可点击「重命名」或「删除题目」。删除后相关问答仍在「全部对话」中，并取消归类。题目较多时可向下滚动目录找到操作按钮。选「全部对话」可以看到按原顺序排列的所有问答。
-- **关闭目录**　点目录右上角的 `×` 恢复完整对话。需要时再点右侧「试卷目录」。如果想暂停整个扩展，可以在浏览器扩展管理页关掉它，再刷新聊天页面。
+- **关闭目录**　点目录右上角的 `×` 恢复完整对话。需要时再点右侧「主题导航」。如果想暂停整个扩展，可以在浏览器扩展管理页关掉它，再刷新聊天页面。
 
 ### 数据与常见情况
 
@@ -53,7 +53,7 @@ Organize exam explanations and follow-up questions by topic within a single Chat
 1. Go to the [GitHub repository](https://github.com/Leochen219/exam_extention), select **Code → Download ZIP**, and unzip the download.
 2. Open `edge://extensions` in Edge or `chrome://extensions` in Chrome.
 3. Turn on **Developer mode**, select **Load unpacked**, and choose the **`extension` subfolder** containing `manifest.json`.
-4. Refresh ChatGPT or Gemini. The Exam Organizer panel (试卷目录) appears on the right.
+4. Refresh ChatGPT or Gemini. The topic navigation panel (主题导航) appears on the right.
 
 To update, put the new files in the folder you originally loaded. Click **Reload** on the extension card, then refresh the chat page. [Edge installation guide](https://learn.microsoft.com/en-us/microsoft-edge/extensions/getting-started/extension-sideloading) · [Chrome installation guide](https://developer.chrome.com/docs/extensions/get-started/tutorial/hello-world#load-unpacked)
 
@@ -77,7 +77,7 @@ The built-in prompt uses this outline format.
 - **Automatic assignment** Select a topic and send a text follow-up from the site's chat input. Once your message appears, the extension assigns that Q&A to the topic selected at send time. You can switch topics while an answer is streaming.
 - **Manual assignment** Click **Assign Q&A (归类问答)**, pick the opening question and the target topic, then click **Save assignment (保存归类)**. You can reassign or unassign the Q&A. If a question is missing from the list, scroll to it in the conversation first.
 - **Manage topics** Use **Add topic (添加题目)** or select a topic and click **Rename (重命名)** or **Delete topic (删除题目)**. Deleted topics' Q&A remain unassigned in **All messages (全部对话)**. Scroll down the panel to find the actions when there are many topics. Click **All messages** to see the original conversation in order.
-- **Close the panel** Click `×` to restore the full conversation and click **Exam Organizer (试卷目录)** to reopen it. To pause the extension, turn it off in your browser's extensions page and refresh the chat.
+- **Close the panel** Click `×` to restore the full conversation and click **Topic navigation (主题导航)** to reopen it. To pause the extension, turn it off in your browser's extensions page and refresh the chat.
 
 ### Data and troubleshooting
 

@@ -1,7 +1,7 @@
 {
   "manifest_version": 3,
   "name": "试卷目录（ChatGPT / Gemini）",
-  "version": "0.3.2",
+  "version": "0.3.3",
   "description": "在 ChatGPT 和 Gemini 的同一对话里按题目整理试卷讲解和追问。",
   "permissions": ["storage"],
   "background": { "service_worker": "storage.js" },
