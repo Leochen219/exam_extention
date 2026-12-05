@@ -4,7 +4,7 @@
   const keyPrefix = 'exam-organizer:v1:';
   const validId = value => typeof value === 'string' && /^[A-Za-z0-9_:-]{1,200}$/.test(value);
   const title = value => typeof value === 'string' ? value.trim().slice(0, 160) : '';
-  const empty = () => ({ revision: 0, topics: [], assignments: {}, active: '', open: true });
+  const empty = () => ({ revision: 0, topics: [], assignments: {}, active: '', open: true, includeTopic: true });
 
   function read(raw) {
     if (!raw || !Array.isArray(raw.topics)) return empty();
@@ -14,7 +14,7 @@
       .filter(([id, topic]) => validId(id) && ids.has(topic)));
     return {
       revision: Number.isSafeInteger(raw.revision) ? raw.revision : 0,
-      topics, assignments, active: ids.has(raw.active) ? raw.active : '', open: raw.open !== false
+      topics, assignments, active: ids.has(raw.active) ? raw.active : '', open: raw.open !== false, includeTopic: raw.includeTopic !== false
     };
   }
 
@@ -57,6 +57,9 @@
       case 'open':
         return typeof operation.open === 'boolean' && operation.open !== state.open
           ? { ...state, open: operation.open } : state;
+      case 'includeTopic':
+        return typeof operation.includeTopic === 'boolean' && operation.includeTopic !== state.includeTopic
+          ? { ...state, includeTopic: operation.includeTopic } : state;
       case 'assign': {
         const { messageId, topicId, onlyIfUnassigned } = operation;
         if (!validId(messageId) || (topicId !== '' && !hasTopic(topicId))) return state;

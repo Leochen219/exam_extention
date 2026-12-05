@@ -34,6 +34,7 @@ Organize exam explanations and follow-up questions by topic within a single Chat
 
 ### 按题目追问
 
+- **当前题目标签**　默认开启「发送时附带当前题目」：选择题目后输入文字，输入框会出现可编辑的 `【当前题目：题名】` 标签。发送前可修改或删除；选择「全部对话」、关闭目录或取消勾选后发送普通文本。设置按对话保存在本地。页面完全刷新后，已恢复草稿中的标签会作为用户文本保留，请在发送前检查。
 - **自动归类**　点右侧目录里的题目，再用网页原生输入框发送文字追问。网页出现提问后，扩展会把这组问答归到发送时的题目。回复生成期间可以切到别的题。
 - **手动归类**　点「归类问答」，选择这组问答开头的提问和目标题目，再点「保存归类」。可改归到别题，也可选「取消归类」。列表缺少某条提问时，先滚动到那条消息。
 - **管理题目**　用「添加题目」补充题目，选中某题后可点击「重命名」或「删除题目」。删除后相关问答仍在「全部对话」中，并取消归类。题目较多时可向下滚动目录找到操作按钮。选「全部对话」可以看到按原顺序排列的所有问答。
@@ -74,6 +75,7 @@ The built-in prompt uses this outline format.
 
 ### Ask follow-up questions by topic
 
+- **Current topic label** The **Include current topic when sending (发送时附带当前题目)** setting is on by default. When you type with a topic selected, an editable `【当前题目：题名】` label appears in the native input. You can edit or remove it before sending. Select **All messages**, close the panel, or uncheck the setting to send plain text. The setting is stored locally per conversation. After a full page reload, any restored label is treated as user text; review it before sending.
 - **Automatic assignment** Select a topic and send a text follow-up from the site's chat input. Once your message appears, the extension assigns that Q&A to the topic selected at send time. You can switch topics while an answer is streaming.
 - **Manual assignment** Click **Assign Q&A (归类问答)**, pick the opening question and the target topic, then click **Save assignment (保存归类)**. You can reassign or unassign the Q&A. If a question is missing from the list, scroll to it in the conversation first.
 - **Manage topics** Use **Add topic (添加题目)** or select a topic and click **Rename (重命名)** or **Delete topic (删除题目)**. Deleted topics' Q&A remain unassigned in **All messages (全部对话)**. Scroll down the panel to find the actions when there are many topics. Click **All messages** to see the original conversation in order.

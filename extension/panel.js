@@ -40,6 +40,8 @@
     .actions { display: flex; flex-wrap: wrap; gap: 6px; padding-top: 12px; margin-top: 12px; border-top: 1px solid var(--rule); }
     label { display: block; font-weight: 600; margin: 7px 0 5px; }
     input, textarea, select { width: 100%; background: var(--field); border: 1px solid var(--rule); border-radius: 7px; padding: 6px 8px; }
+    .topic-setting { display: flex; align-items: center; gap: 7px; font-weight: 400; }
+    .topic-setting input { width: auto; margin: 0; }
     textarea { resize: vertical; min-height: 90px; }
     form { margin-top: 12px; }
     form .actions { border: 0; padding-top: 0; margin-top: 8px; }
@@ -76,6 +78,7 @@
         element('header', {}, element('h2', { id: 'panel-title' }, '主题导航'),
           button('close', '×', { 'aria-label': '关闭目录' })),
         element('nav', { id: 'topics', 'aria-label': '题目' }),
+        element('label', { class: 'topic-setting' }, element('input', { id: 'include-topic', type: 'checkbox' }), '发送时附带当前题目'),
         actionsRow(button('fill-outline', '填入大纲提示'), button('import', '导入所选大纲'), button('add', '添加题目'),
           button('rename', '重命名'), button('delete', '删除题目'), button('assign', '归类问答')),
         form('outline-form', 'save-outline', '导入', label('outline-text', '每行一个题目，可编辑'),
@@ -113,6 +116,7 @@
 
     const cancel = () => showForm('');
     for (const button of root.querySelectorAll('[data-cancel]')) button.onclick = cancel;
+    $('include-topic').onchange = event => actions.includeTopic(event.target.checked);
     $('open').onclick = () => actions.toggle(true);
     $('close').onclick = () => { cancel(); actions.toggle(false); };
     $('fill-outline').onclick = () => { cancel(); actions.fillOutlinePrompt(); };
@@ -210,6 +214,8 @@
       $('panel').hidden = !state.open;
       $('panel').toggleAttribute('data-compact', !thread);
       $('open').hidden = state.open;
+      $('include-topic').checked = state.includeTopic;
+      $('include-topic').disabled = !ready;
       $('import').disabled = !ready || !selection;
       $('add').disabled = !ready;
       $('rename').disabled = !ready || !state.active;

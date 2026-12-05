@@ -29,8 +29,9 @@
       const visible = [...document.querySelectorAll(selector)].filter(node => node.getClientRects().length);
       if (visible.length) return visible.length === 1 ? visible[0] : null;
     }
-    const node = document.querySelector(composerSelector);
-    return node?.isContentEditable || node?.tagName === 'TEXTAREA' ? node : null;
+    const visible = [...document.querySelectorAll(composerSelector)].filter(node => node.getClientRects().length &&
+      (node.isContentEditable || (node.tagName === 'TEXTAREA' && !node.disabled && !node.readOnly)));
+    return visible.length === 1 ? visible[0] : null;
   });
 
   function isSendButton(button) {

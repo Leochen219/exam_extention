@@ -13,12 +13,15 @@
   let statusTimer;
   let frame;
 
+  const draft = ExamDraft.create();
+
   const panel = ExamPanel.create({
     toggle(open) {
       if (conversation?.key) edit({ type: 'open', open });
       else { standaloneOpen = open; paint(); }
     },
     select(topicId) { edit({ type: 'select', topicId }); },
+    includeTopic(includeTopic) { edit({ type: 'includeTopic', includeTopic }); },
     fillOutlinePrompt,
     add(names) {
       const topics = names.map(name => ({ id: crypto.randomUUID(), name }));
@@ -47,6 +50,7 @@
     const input = ExamChat.composer();
     if (!input || input.disabled || input.readOnly) return notice('请先打开可编辑的聊天输入框。');
     if (ExamChat.normalize(ExamChat.text(input))) return notice('已保留输入框里原有的草稿。');
+    draft.markOutline();
     input.focus();
     if (document.activeElement !== input || ExamChat.normalize(ExamChat.text(input))) return notice('请在空白的聊天输入框中填写。');
 
@@ -57,6 +61,7 @@
 
   function switchConversation(key) {
     if (conversation?.key === key) return;
+    draft.release(ExamChat.composer());
     const stale = lastThread?.groups ?? conversation?.stale;
     const current = { key, stale, base: ExamModel.empty(), pending: [], ready: false, failed: false };
     conversation = current;
@@ -93,6 +98,8 @@
     const current = conversation;
     if (!current?.ready || current.key !== ExamChat.key()) return;
     current.pending.push(operation);
+    if (recognize(current) && ['select', 'open', 'includeTopic', 'rename', 'delete'].includes(operation.type))
+      draft.sync(ExamChat.composer(), viewState(current), true);
     if (redraw) paint();
     chrome.runtime.sendMessage({ type: 'exam-organizer:update', key: current.key, operation }).then(result => {
       if (!result?.state) throw new Error('Local storage update failed');
@@ -137,7 +144,9 @@
     const thread = recognize(current);
     if (thread) lastThread = thread;
     confirmSend(thread, current);
+    draft.observe(ExamChat.composer());
     const state = current.key ? viewState(current) : { ...ExamModel.empty(), open: standaloneOpen };
+    draft.passive(ExamChat.composer(), current.ready && thread ? state : null);
     previous = ExamChat.filter(current.ready ? thread : null, state, previous);
     let message = status;
     if (!current.key) message ||= `在 ${ExamChat.siteName} 上传试卷后，可一键填入大纲提示。`;
@@ -164,6 +173,25 @@
     if (!thread || !text) return;
     intent = { topicId: state.active, seen: new Set(thread.groups.keys()), text, expires: Date.now() + 120_000 };
   }
+
+  document.addEventListener('input', event => {
+    if (conversation?.ready && conversation.key === ExamChat.key() && recognize(conversation))
+      draft.input(event, viewState(conversation));
+  }, true);
+  document.addEventListener('compositionstart', event => {
+    if (conversation?.ready && conversation.key === ExamChat.key() && event.target === ExamChat.composer() && recognize(conversation))
+      draft.begin(event.target);
+  }, true);
+  document.addEventListener('compositionend', event => {
+    const current = conversation;
+    const node = event.target;
+    if (!current?.ready || current.key !== ExamChat.key() || node !== ExamChat.composer()) return;
+    const token = draft.end(node);
+    setTimeout(() => {
+      if (conversation !== current || current.key !== ExamChat.key() || node !== ExamChat.composer() || !recognize(current)) return;
+      draft.finish(node, token, viewState(current));
+    }, 0);
+  }, true);
 
   document.addEventListener('click', event => {
     if (!event.isTrusted || !event.target?.closest?.('button')) return;
