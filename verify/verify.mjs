@@ -115,19 +115,24 @@ try {
     return result.result.value;
   }
 
-  async function watchThreadReads() {
+  async function watchChatScans() {
     const context = await until(async () => {
       for (const id of contexts) {
         if (await page(`typeof ExamChat === 'object' && typeof ExamChat.read === 'function'`, id)) return id;
       }
     }, '找到扩展的隔离执行环境');
     await page(`(() => {
-      let reads = 0;
+      const counts = { threads: 0, composers: 0 };
       const read = ExamChat.read;
-      ExamChat.read = (...args) => { reads += 1; return read(...args); };
-      globalThis.fixtureThreadReads = () => reads;
+      ExamChat.read = (...args) => { counts.threads += 1; return read(...args); };
+      const querySelectorAll = document.querySelectorAll.bind(document);
+      document.querySelectorAll = selector => {
+        if (/prompt-textarea|data-composer-markdown|rich-textarea/.test(selector)) counts.composers += 1;
+        return querySelectorAll(selector);
+      };
+      globalThis.fixtureChatScans = () => counts;
     })()`, context);
-    return () => page('fixtureThreadReads()', context);
+    return () => page('fixtureChatScans()', context);
   }
 
   const settleFrames = () => page('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => requestAnimationFrame(resolve))))');
@@ -476,7 +481,7 @@ try {
   assert.deepEqual(timelineSaved.topics.map(topic => topic.name), ['第 2 题 几何']);
   console.log('PASS 取消、删除有归类和空题目、保留其他归类及刷新恢复');
 
-  const threadReads = await watchThreadReads();
+  const chatScans = await watchChatScans();
   await page(`(() => {
     for (let index = 0; index < 160; index += 1) {
       append({ id: 'long-u-' + index, role: 'user', text: '示例提问 ' + index });
@@ -487,7 +492,7 @@ try {
   await topic('第 2 题 几何');
   await expectTimeline(q1);
   await settleFrames();
-  const beforeStream = await threadReads();
+  const beforeStream = await chatScans();
   await page(`new Promise(resolve => {
     const reply = document.querySelector('[data-fixture-id="a-u-2"] .answer-text');
     const unrelated = document.querySelector('#fixture-unrelated');
@@ -504,18 +509,18 @@ try {
     requestAnimationFrame(stream);
   })`);
   await settleFrames();
-  assert.equal(await threadReads(), beforeStream, '流式回答和页面其他区域的更新不应重新扫描长对话');
+  assert.deepEqual(await chatScans(), beforeStream, '流式回答和页面局部更新无需重扫长对话或全页查找输入框');
 
-  const beforeTyping = await threadReads();
+  const beforeTyping = await chatScans();
   const longQuestion = '延迟显示用户提问';
   await typeIntoComposer(longQuestion, timelineComposer);
   await settleFrames();
-  assert.equal(await threadReads(), beforeTyping, '正常输入和插入题目标记不应重新扫描长对话');
+  assert.deepEqual(await chatScans(), beforeTyping, '正常输入和题目标记无需重扫长对话或全页查找输入框');
   assert.equal(await page(`document.querySelector(${JSON.stringify(timelineComposer)}).innerText`), `【当前题目：第 2 题 几何】　${longQuestion}`);
   await command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
   await command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13 });
   await expectTimeline([...q1, ...q3]);
-  assert(await threadReads() > beforeTyping, '新挂载的问答需要重新识别');
+  assert((await chatScans()).threads > beforeTyping.threads, '新挂载的问答需要重新识别');
   await page(`document.querySelector('[data-turn-key="long-u-0"]').setAttribute('data-turn-key', '!')`);
   await until(() => page(`${control('status')}.textContent.includes('无法识别')`), '长对话结构失效时恢复全部对话');
   assert.equal((await visibleTimeline()).length, 328);
@@ -537,6 +542,36 @@ try {
   await until(() => page(`${control('status')}.textContent.includes('无法识别')`), '长对话输入框暂时隐藏时恢复全部对话');
   await page(`document.querySelector(${JSON.stringify(timelineComposer)}).closest('form').hidden = false`);
   await expectTimeline([...q1, ...q3]);
+  await page(`(() => {
+    const style = document.createElement('style');
+    style.textContent = 'html.fixture-root-hide-editor form[data-composer-placement="thread"] { display: none; }';
+    document.head.append(style);
+    document.documentElement.classList.add('fixture-root-hide-editor');
+  })()`);
+  await until(() => page(`${control('status')}.textContent.includes('无法识别')`), '根节点样式隐藏输入框时恢复全部对话');
+  assert.equal((await visibleTimeline()).length, 328);
+  await page(`document.documentElement.classList.remove('fixture-root-hide-editor')`);
+  await expectTimeline([...q1, ...q3]);
+  await until(() => page(`!document.querySelector(${JSON.stringify(timelineSend)}).disabled`), '长对话的上一条回答完成后才发送相同问句');
+
+  const repeatedQuestion = '滚动后相同的问句';
+  await page(`(() => {
+    const oldQuestion = document.querySelector('[data-fixture-id="long-u-1"]');
+    oldQuestion.textContent = ${JSON.stringify(`【当前题目：第 2 题 几何】　${repeatedQuestion}`)};
+    window.fixtureOldQuestion = oldQuestion.closest('[data-virtualized-turn]');
+    window.fixtureOldQuestion.remove();
+  })()`);
+  await settleFrames();
+  await sendByEnter(repeatedQuestion, timelineComposer);
+  await page(`document.querySelector('#thread').append(window.fixtureOldQuestion)`);
+  await expectTimeline([...q1, ...q3, 'u-8', 'a-u-8']);
+  const assignedRepeated = await until(async () => {
+    const result = await command('Extensions.getStorageItems', { id: extensionId, storageArea: 'local' });
+    const assignments = result.data['exam-organizer:v1:exam-fixture-timeline'].assignments;
+    return assignments['u-8'] === timelineSecondId && assignments;
+  }, '新发送的相同问句保存归属');
+  assert.equal(assignedRepeated['long-u-1'], undefined);
+  console.log('PASS 长对话中重挂载相同提问只归类新发送的消息');
   console.log('PASS 长对话中，流式更新和输入无需重扫，延迟挂载与结构恢复正常');
 
   const geminiId = '0123456789abcdef';
@@ -594,9 +629,9 @@ try {
   assert.match(await page(`${control('status')}.textContent`), /识别/);
   await page(`document.querySelector('#chat-history .conversation-container').id = '0000000000000000'`);
   await expectGemini(q2);
-  const geminiReads = await watchThreadReads();
+  const geminiScans = await watchChatScans();
   await settleFrames();
-  const beforeRowStyle = await geminiReads();
+  const beforeRowStyle = await geminiScans();
   await page(`new Promise(resolve => {
     const row = document.querySelector('[data-fixture-id="u-4"]').closest('.conversation-container');
     let step = 0;
@@ -608,7 +643,7 @@ try {
     requestAnimationFrame(changeStyle);
   })`);
   await settleFrames();
-  assert.equal(await geminiReads(), beforeRowStyle, 'Gemini 行的样式变化不应重新扫描对话');
+  assert.deepEqual(await geminiScans(), beforeRowStyle, 'Gemini 行的样式变化无需重扫对话或全页查找输入框');
   await page(`(() => {
     window.fixtureGeminiEditor = document.querySelector(${JSON.stringify(geminiInput)});
     window.fixtureGeminiEditorParent = window.fixtureGeminiEditor.parentElement;

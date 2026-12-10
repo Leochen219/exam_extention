@@ -4,6 +4,7 @@
   const outlinePrompt = '请只根据本条消息随附的文件整理目录。试卷 PDF 保留原题号，每道大题写一个简短标题，小问不单独编号。仅当本条消息随附流程图时，才按顺序列出主要步骤和判断分支，编号与试卷题号错开。每项单独一行，格式为「第 N 题 标题」。只输出目录，不添加附件中没有的条目。读不清的地方标为「待确认」。';
 
   let conversation;
+  let recognizedIds = new Set();
   let standaloneOpen = true;
   let lastThread = null;
   let previous = { hidden: new Set(), main: null };
@@ -66,6 +67,8 @@
     const stale = lastThread?.groups ?? conversation?.stale;
     const current = { key, stale, base: ExamModel.empty(), pending: [], ready: false, failed: false };
     conversation = current;
+    recognizedIds = new Set();
+    ExamChat.invalidateComposers();
     cachedKey = key;
     cachedThread = null;
     cachedComposer = null;
@@ -122,7 +125,10 @@
     // Event handlers may run before MutationObserver's microtask, including a
     // synchronous remount followed by a send or input event.
     processMutations(observer.takeRecords());
-    if (cachedKey === current.key && !structureDirty) return cachedThread;
+    if (cachedKey === current.key && !structureDirty) {
+      if (ExamChat.composer() === cachedComposer) return cachedThread;
+      structureDirty = true;
+    }
     cachedKey = current.key;
     structureDirty = false;
     cachedComposer = ExamChat.composer();
@@ -134,29 +140,47 @@
     }
     current.stale = null;
     cachedThread = thread;
+    for (const id of thread.groups.keys()) recognizedIds.add(id);
     return thread;
   }
 
   function confirmSend(thread, current) {
     if (!intent || !thread || !current.ready) return;
     if (Date.now() > intent.expires) { intent = null; return; }
-    const newGroups = [...thread.groups.values()].filter(group => !intent.seen.has(group.id));
+    const anchor = thread.groups.get(intent.anchor);
+    // An absent anchor or several possible new rows cannot identify a send.
+    if (!anchor) return;
+    const newGroups = [...thread.groups.values()].filter(group => !intent.seen.has(group.id) &&
+      (anchor.element.compareDocumentPosition(group.element) & Node.DOCUMENT_POSITION_FOLLOWING));
     if (!newGroups.length) return;
-    const message = newGroups[0];
-    const text = ExamChat.normalize(ExamChat.userText(message));
-    if (!text) return;
-    if (newGroups.length === 1 && text === intent.text) {
-      edit({ type: 'assign', messageId: message.id, topicId: intent.topicId, onlyIfUnassigned: true }, false);
-    } else {
-      notice('这次提问的归属未确认，可以手动归类。');
+    const texts = newGroups.map(group => ExamChat.normalize(ExamChat.userText(group)));
+    if (newGroups.length > 1) {
+      if (texts.some(Boolean)) {
+        intent = null;
+        notice('这次提问的归属未确认，可以手动归类。');
+      }
+      return;
     }
+    const message = newGroups[0];
+    const text = texts[0];
+    if (!text) return;
+    if (text !== intent.text) {
+      intent = null;
+      notice('这次提问的归属未确认，可以手动归类。');
+      return;
+    }
+    edit({ type: 'assign', messageId: message.id, topicId: intent.topicId, onlyIfUnassigned: true }, false);
     intent = null;
   }
 
   function paint() {
     switchConversation(ExamChat.key());
     const current = conversation;
-    const thread = recognize(current);
+    let thread = recognize(current);
+    if (ExamChat.composer() !== cachedComposer) {
+      structureDirty = true;
+      thread = recognize(current);
+    }
     if (thread) lastThread = thread;
     confirmSend(thread, current);
     const input = ExamChat.composer();
@@ -187,7 +211,9 @@
     const thread = recognize(conversation);
     const text = ExamChat.normalize(ExamChat.text(input));
     if (!thread || !text) return;
-    intent = { topicId: state.active, seen: new Set(thread.groups.keys()), text, expires: Date.now() + 120_000 };
+    const anchor = [...thread.groups.keys()].at(-1);
+    if (!anchor) return;
+    intent = { topicId: state.active, seen: new Set(recognizedIds), anchor, text, expires: Date.now() + 120_000 };
   }
 
   document.addEventListener('input', event => {
@@ -247,10 +273,11 @@
 
   function processMutations(records) {
     if (!records.length) return;
-    const { structural, layout, userTextChanged } = ExamChat.mutations(records, cachedThread);
+    const { structural, composerStructural, layout, userTextChanged } = ExamChat.mutations(records, cachedThread);
+    if (composerStructural) ExamChat.invalidateComposers();
     const composerChanged = layout && !structureDirty && ExamChat.composer() !== cachedComposer;
-    if (structural || composerChanged) structureDirty = true;
-    if (structural || composerChanged || userTextChanged) queuePaint();
+    if (structural || composerStructural || composerChanged) structureDirty = true;
+    if (structural || composerStructural || composerChanged || userTextChanged) queuePaint();
   }
   const observer = new MutationObserver(processMutations);
   observer.observe(document.body, {
@@ -260,7 +287,9 @@
       'data-chatgpt-composer', 'data-thread-find-composer', 'data-composer-markdown', 'data-virtualized-turn',
       'role', 'class', 'style', 'hidden', 'disabled', 'readonly']
   });
-  window.addEventListener('popstate', queuePaint);
+  observer.observe(document.documentElement, { attributes: true, attributeOldValue: true, attributeFilter: ['class', 'style', 'hidden'] });
+  ExamChat.setMutationDrain(() => processMutations(observer.takeRecords()));
+  window.addEventListener('popstate', () => { ExamChat.invalidateComposers(); structureDirty = true; queuePaint(); });
   window.addEventListener('pageshow', queuePaint);
   window.addEventListener('resize', () => {
     if (!structureDirty && ExamChat.composer() !== cachedComposer) {

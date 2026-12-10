@@ -24,15 +24,34 @@
     return id ? ExamModel.keyPrefix + id : null;
   });
 
-  const composer = gemini?.composer ?? (() => {
-    for (const selector of [threadComposer, homeComposer]) {
-      const visible = [...document.querySelectorAll(selector)].filter(node => node.getClientRects().length);
+  // Cache candidate nodes, not their eligibility: CSS and editor state can change
+  // without changing the candidate set.
+  const candidateSelector = gemini
+    ? 'chat-window input-area-v2 rich-textarea [contenteditable][role]'
+    : `${composerSelector}, ${chatForm} [data-composer-markdown]`;
+  let candidates = null;
+  let drainMutations = () => {};
+  function invalidateComposers() { candidates = null; }
+  function setMutationDrain(drain) { drainMutations = drain; }
+  function composer() {
+    drainMutations();
+    candidates ??= [...document.querySelectorAll(candidateSelector)];
+    const eligible = node => node.isConnected && node.getClientRects().length &&
+      !node.disabled && !node.readOnly && (node.isContentEditable || node.tagName === 'TEXTAREA');
+    if (gemini) {
+      const visible = candidates.filter(node => node.matches('chat-window input-area-v2 rich-textarea [contenteditable="true"][role="textbox"]') && eligible(node));
+      return visible.length === 1 ? visible[0] : null;
+    }
+    for (const selector of [threadComposer, homeComposer, composerSelector]) {
+      const visible = candidates.filter(node => node.matches(selector) && eligible(node));
       if (visible.length) return visible.length === 1 ? visible[0] : null;
     }
-    const visible = [...document.querySelectorAll(composerSelector)].filter(node => node.getClientRects().length &&
-      (node.isContentEditable || (node.tagName === 'TEXTAREA' && !node.disabled && !node.readOnly)));
-    return visible.length === 1 ? visible[0] : null;
-  });
+    return null;
+  }
+
+  function affectsComposer(node) {
+    return candidates === null || candidates.some(candidate => node === candidate || node.contains(candidate));
+  }
 
   function isComposerCandidate(node) {
     return Boolean(node?.matches?.(gemini
@@ -164,17 +183,18 @@
     (node.matches(structureSelector) || Boolean(node.querySelector(structureSelector)));
 
   function mutations(records, thread) {
-    let structural = false, layout = false, userTextChanged = false;
+    let structural = false, composerStructural = false, layout = false, userTextChanged = false;
     const userSelector = '[data-message-author-role="user"], ' + timelineUser + ', user-query';
     const inUser = node => (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest(userSelector);
     const markerTestId = value => value === 'prompt-textarea' || (value ?? '').startsWith('conversation-turn-');
     const composerIn = composerSelector + ', ' + threadComposer + ', ' + homeComposer +
       ', chat-window input-area-v2 rich-textarea [contenteditable="true"][role="textbox"]';
-    const assistantContent = '[data-message-author-role="assistant"], ' + timelineResponse + ', model-response';
     for (const record of records) {
       const target = record.target;
       if (record.type === 'attributes') {
         const name = record.attributeName;
+        if (['id', 'data-testid', 'data-composer-placement', 'data-chatgpt-composer', 'data-thread-find-composer', 'data-composer-markdown', 'contenteditable', 'role'].includes(name) &&
+            (affectsComposer(target) || target.matches('#prompt-textarea, textarea, form, [data-composer-markdown], rich-textarea, rich-textarea *'))) composerStructural = true;
         if (name === 'data-testid') {
           if (markerTestId(record.oldValue) || markerTestId(target.getAttribute(name))) structural = true;
         } else if (name === 'id') {
@@ -197,9 +217,7 @@
             const rowIs = target.classList.contains('conversation-container');
             if (rowWas !== rowIs) structural = true;
           }
-          if (target === thread?.input || target.contains(thread?.input) ||
-              // Assistant streaming styles cannot affect a recognized composer.
-              ((!thread || !target.closest(assistantContent)) && target.querySelector(composerIn))) layout = true;
+          if (affectsComposer(target)) layout = true;
           if (gemini && name === 'class' && inUser(target)) {
             const oldClasses = (record.oldValue ?? '').split(/\s+/);
             if (['query-text', 'query-text-line'].some(name =>
@@ -208,6 +226,10 @@
         }
       } else if (record.type === 'childList') {
         const changedNodes = [...record.addedNodes, ...record.removedNodes];
+        const composerStructure = '#prompt-textarea, textarea[data-testid="prompt-textarea"], form[data-chatgpt-composer], form[data-thread-find-composer="true"], [data-composer-markdown], chat-window, input-area-v2, rich-textarea, [contenteditable][role]';
+        if (changedNodes.some(node => node.nodeType === Node.ELEMENT_NODE &&
+            (node.matches(composerStructure) || node.querySelector(composerStructure) ||
+              (candidates && candidates.some(candidate => node === candidate || node.contains(candidate)))))) composerStructural = true;
         // A detached Gemini editor no longer matches a selector requiring its
         // rich-textarea ancestor. Plain typing inside it does not change identity.
         if (gemini && target.nodeType === Node.ELEMENT_NODE && target.closest('rich-textarea') &&
@@ -220,7 +242,7 @@
         if (inUser(target)) userTextChanged = true;
       } else if (record.type === 'characterData' && inUser(target)) userTextChanged = true;
     }
-    return { structural, layout, userTextChanged };
+    return { structural, composerStructural, layout, userTextChanged };
   }
 
   function userText(group) {
@@ -247,5 +269,5 @@
     return { hidden, main };
   }
 
-  globalThis.ExamChat = { siteName, key, composer, hasSendButton, isComposerSend, text, normalize, read, userText, filter, mutations, isComposerCandidate };
+  globalThis.ExamChat = { siteName, key, composer, hasSendButton, isComposerSend, text, normalize, read, userText, filter, mutations, isComposerCandidate, invalidateComposers, setMutationDrain };
 })();

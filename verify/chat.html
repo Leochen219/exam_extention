@@ -168,6 +168,7 @@
     const id = `u-${messages.length}`;
     const role = 'user';
     const delayedGeminiClass = gemini && original.endsWith('延迟识别 Gemini 用户提问');
+    const repeatedQuestion = original.endsWith('滚动后相同的问句');
     setTimeout(() => {
       const user = {id, role, text: original};
       messages.push(user);
@@ -180,7 +181,7 @@
         setTimeout(() => { body.classList.add('query-text-line'); }, 45);
       } else append(user);
       save(messages);
-    }, 100);
+    }, repeatedQuestion ? 400 : 100);
     setTimeout(() => {
       const reply = {id: `a-${id}`, role: 'assistant', text: '正在推导…'};
       messages.push(reply);
@@ -191,7 +192,7 @@
         save(messages);
         send.disabled = false;
       }, 750);
-    }, delayedGeminiClass ? 500 : 200);
+    }, delayedGeminiClass || repeatedQuestion ? 500 : 200);
   }
 
   composer.closest('form').addEventListener('submit', submit);
