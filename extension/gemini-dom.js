@@ -40,11 +40,13 @@
       const id = element.id;
       const users = element.querySelectorAll('user-query');
       if (!/^[a-f0-9]{16}$/i.test(id) || groups.has(id) || users.length !== 1 || element.contains(input)) return null;
-      groups.set(id, { id, element, user: users[0] });
+      groups.set(id, { id, element, user: users[0], answered: false });
       turns.push({ element, owner: id });
     }
     for (const message of history.querySelectorAll('user-query, model-response')) {
-      if (!rows.has(message.closest(rowSelector))) return null;
+      const row = message.closest(rowSelector);
+      if (!rows.has(row)) return null;
+      if (message.matches('model-response')) groups.get(row.id).answered = true;
     }
     return groups.size ? { main, input, groups, turns } : null;
   }

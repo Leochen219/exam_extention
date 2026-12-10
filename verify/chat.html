@@ -147,7 +147,8 @@
   function openConversation() {
     messages = load();
     if (!messages.length && !newChat) {
-      messages = [{id: 'original', role: 'user', text: '请讲解这份试卷。'}, {id: 'outline', role: 'assistant', text: '试卷大纲'}];
+      const suffix = conversation() === 'exam-fixture-b' ? '-b' : '';
+      messages = [{id: 'original' + suffix, role: 'user', text: '请讲解这份试卷。'}, {id: 'outline' + suffix, role: 'assistant', text: '试卷大纲'}];
     }
     thread.replaceChildren();
     messages.forEach(append);
@@ -157,6 +158,12 @@
     history.pushState({}, '', `/c/${id}`);
     setTimeout(openConversation, delay);
   };
+  window.fixtureRebuildOldRoute = id => {
+    history.pushState({}, '', `/c/${id}`);
+    thread.replaceChildren();
+    messages.forEach(append);
+  };
+  window.fixtureLoadRoute = openConversation;
 
   function submit(event) {
     event.preventDefault();
@@ -169,11 +176,11 @@
     const role = 'user';
     const delayedGeminiClass = gemini && original.endsWith('延迟识别 Gemini 用户提问');
     const repeatedQuestion = original.endsWith('滚动后相同的问句');
-    setTimeout(() => {
+    const showUser = () => {
       const user = {id, role, text: original};
       messages.push(user);
       if (original.endsWith('延迟显示用户提问')) {
-        const body = append({ ...user, text: '\u200B' });
+        const body = append({ ...user, text: original.slice(0, -2) });
         setTimeout(() => { body.firstChild.data = original; }, 45);
       } else if (delayedGeminiClass) {
         const body = append(user);
@@ -181,8 +188,8 @@
         setTimeout(() => { body.classList.add('query-text-line'); }, 45);
       } else append(user);
       save(messages);
-    }, repeatedQuestion ? 400 : 100);
-    setTimeout(() => {
+    };
+    const showReply = () => {
       const reply = {id: `a-${id}`, role: 'assistant', text: '正在推导…'};
       messages.push(reply);
       const articleText = append(reply).querySelector('p');
@@ -192,7 +199,13 @@
         save(messages);
         send.disabled = false;
       }, 750);
-    }, delayedGeminiClass || repeatedQuestion ? 500 : 200);
+    };
+    const reveal = () => {
+      setTimeout(showUser, repeatedQuestion ? 400 : 100);
+      setTimeout(showReply, delayedGeminiClass || repeatedQuestion ? 500 : 200);
+    };
+    if (original.endsWith('验证卸载重挂旧问句')) window.fixtureRevealSubmitted = reveal;
+    else reveal();
   }
 
   composer.closest('form').addEventListener('submit', submit);

@@ -64,10 +64,10 @@
   function switchConversation(key) {
     if (conversation?.key === key) return;
     draft.release(ExamChat.composer());
-    const stale = lastThread?.groups ?? conversation?.stale;
+    const stale = lastThread ? { key: conversation.key, groups: lastThread.groups, ids: new Set(recognizedIds) } : conversation?.stale;
     const current = { key, stale, base: ExamModel.empty(), pending: [], ready: false, failed: false };
     conversation = current;
-    recognizedIds = new Set();
+    recognizedIds = new Set(stale?.key === key ? stale.ids : []);
     ExamChat.invalidateComposers();
     cachedKey = key;
     cachedThread = null;
@@ -134,7 +134,12 @@
     cachedComposer = ExamChat.composer();
     const thread = ExamChat.read(cachedComposer);
     // Single-page navigation can change the URL while the old thread is still mounted.
-    if (!thread || (current.stale && [...thread.groups].some(([id, group]) => current.stale.get(id)?.user === group.user))) {
+    const stale = current.stale;
+    const staleRejected = thread && stale && (stale.key === current.key
+      ? ![...thread.groups.keys()].some(id => stale.ids.has(id))
+      : [...thread.groups].some(([id, group]) => stale.groups.get(id)?.user === group.user) ||
+        [...thread.groups.keys()].some(id => stale.ids.has(id)));
+    if (!thread || staleRejected) {
       cachedThread = null;
       return null;
     }
@@ -145,32 +150,50 @@
   }
 
   function confirmSend(thread, current) {
-    if (!intent || !thread || !current.ready) return;
-    if (Date.now() > intent.expires) { intent = null; return; }
+    if (!intent || !current.ready) return;
+    if (!thread) {
+      for (const first of intent.first.values()) first.continuous = false;
+      intent.visible = null;
+      return;
+    }
+    if (Date.now() > intent.expires) { failIntent(); return; }
     const anchor = thread.groups.get(intent.anchor);
-    // An absent anchor or several possible new rows cannot identify a send.
+    for (const [id, first] of intent.first) {
+      const group = thread.groups.get(id);
+      if (!group || (anchor && !(anchor.element.compareDocumentPosition(group.element) & Node.DOCUMENT_POSITION_FOLLOWING)))
+        first.continuous = false;
+    }
+    for (const group of thread.groups.values()) {
+      if (intent.seen.has(group.id)) continue;
+      const first = intent.first.get(group.id);
+      const followsAnchor = anchor && (anchor.element.compareDocumentPosition(group.element) & Node.DOCUMENT_POSITION_FOLLOWING);
+      if (!first) intent.first.set(group.id, { unanswered: Boolean(followsAnchor && !group.answered), user: group.user, continuous: Boolean(followsAnchor) });
+      else if (first.user !== group.user) first.continuous = false;
+    }
+    intent.visible = null;
+    // Without the anchor, ordering cannot distinguish an older virtualized row.
     if (!anchor) return;
-    const newGroups = [...thread.groups.values()].filter(group => !intent.seen.has(group.id) &&
+    const plausible = [...thread.groups.values()].filter(group => !intent.seen.has(group.id) &&
+      intent.first.get(group.id)?.unanswered &&
       (anchor.element.compareDocumentPosition(group.element) & Node.DOCUMENT_POSITION_FOLLOWING));
-    if (!newGroups.length) return;
-    const texts = newGroups.map(group => ExamChat.normalize(ExamChat.userText(group)));
-    if (newGroups.length > 1) {
-      if (texts.some(Boolean)) {
-        intent = null;
-        notice('这次提问的归属未确认，可以手动归类。');
-      }
-      return;
+    for (const group of plausible) {
+      if (ExamChat.normalize(ExamChat.userText(group))) intent.meaningful.add(group.id);
     }
+    if (intent.meaningful.size > 1) { failIntent(); return; }
+    const newGroups = plausible.filter(group => intent.first.get(group.id).continuous);
+    if (newGroups.length !== 1) return;
     const message = newGroups[0];
-    const text = texts[0];
-    if (!text) return;
-    if (text !== intent.text) {
-      intent = null;
-      notice('这次提问的归属未确认，可以手动归类。');
-      return;
-    }
+    const text = ExamChat.normalize(ExamChat.userText(message));
+    if (!text || text !== intent.text) return;
+    intent.visible = message.id;
+    if (!message.answered) return;
     edit({ type: 'assign', messageId: message.id, topicId: intent.topicId, onlyIfUnassigned: true }, false);
     intent = null;
+  }
+
+  function failIntent() {
+    intent = null;
+    notice('这次提问的归属未确认，可以手动归类。');
   }
 
   function paint() {
@@ -187,7 +210,9 @@
     draft.observe(input);
     const state = current.key ? viewState(current) : { ...ExamModel.empty(), open: standaloneOpen };
     draft.passive(input, current.ready && thread ? state : null);
-    previous = ExamChat.filter(current.ready ? thread : null, state, previous);
+    const filterState = intent?.visible && state.active === intent.topicId && !state.assignments[intent.visible]
+      ? { ...state, assignments: { ...state.assignments, [intent.visible]: intent.topicId } } : state;
+    previous = ExamChat.filter(current.ready ? thread : null, filterState, previous);
     let message = status;
     if (!current.key) message ||= `在 ${ExamChat.siteName} 上传试卷后，可一键填入大纲提示。`;
     else if (current.failed) message = '无法读取本地目录，已显示完整对话。';
@@ -204,16 +229,17 @@
 
   function rememberSend(input) {
     switchConversation(ExamChat.key());
-    intent = null;
+    if (intent) failIntent();
     if (!conversation.ready) return;
     const state = viewState(conversation);
     if (!state.open || !state.active) return;
     const thread = recognize(conversation);
     const text = ExamChat.normalize(ExamChat.text(input));
-    if (!thread || !text) return;
+    if (!text) return;
+    if (!thread) return notice('这次提问的归属未确认，可以手动归类。');
     const anchor = [...thread.groups.keys()].at(-1);
-    if (!anchor) return;
-    intent = { topicId: state.active, seen: new Set(recognizedIds), anchor, text, expires: Date.now() + 120_000 };
+    if (!anchor) return notice('这次提问的归属未确认，可以手动归类。');
+    intent = { topicId: state.active, seen: new Set(recognizedIds), first: new Map(), meaningful: new Set(), anchor, text, expires: Date.now() + 120_000 };
   }
 
   document.addEventListener('input', event => {
@@ -273,11 +299,25 @@
 
   function processMutations(records) {
     if (!records.length) return;
+    let continuityLost = false;
+    if (intent?.first.size) {
+      for (const record of records) {
+        if (record.type !== 'childList' || !record.removedNodes.length) continue;
+        for (const node of record.removedNodes) {
+          for (const first of intent.first.values()) {
+            if (first.continuous && (node === first.user || node.contains(first.user))) {
+              first.continuous = false;
+              continuityLost = true;
+            }
+          }
+        }
+      }
+    }
     const { structural, composerStructural, layout, userTextChanged } = ExamChat.mutations(records, cachedThread);
     if (composerStructural) ExamChat.invalidateComposers();
     const composerChanged = layout && !structureDirty && ExamChat.composer() !== cachedComposer;
     if (structural || composerStructural || composerChanged) structureDirty = true;
-    if (structural || composerStructural || composerChanged || userTextChanged) queuePaint();
+    if (structural || composerStructural || composerChanged || userTextChanged || continuityLost) queuePaint();
   }
   const observer = new MutationObserver(processMutations);
   observer.observe(document.body, {
@@ -285,9 +325,9 @@
     attributeFilter: ['data-message-author-role', 'data-message-id', 'data-testid', 'data-turn', 'id', 'contenteditable',
       'data-turn-key', 'data-user-message-bubble', 'data-chatgpt-assistant-response', 'data-composer-placement',
       'data-chatgpt-composer', 'data-thread-find-composer', 'data-composer-markdown', 'data-virtualized-turn',
-      'role', 'class', 'style', 'hidden', 'disabled', 'readonly']
+      'role', 'class', 'style', 'hidden', 'inert', 'disabled', 'readonly']
   });
-  observer.observe(document.documentElement, { attributes: true, attributeOldValue: true, attributeFilter: ['class', 'style', 'hidden'] });
+  observer.observe(document.documentElement, { attributes: true, attributeOldValue: true, attributeFilter: ['class', 'style', 'hidden', 'inert'] });
   ExamChat.setMutationDrain(() => processMutations(observer.takeRecords()));
   window.addEventListener('popstate', () => { ExamChat.invalidateComposers(); structureDirty = true; queuePaint(); });
   window.addEventListener('pageshow', queuePaint);
@@ -299,7 +339,7 @@
   });
   setInterval(() => {
     if (conversation?.key !== ExamChat.key()) queuePaint();
-    if (intent && Date.now() > intent.expires) intent = null;
+    if (intent && Date.now() > intent.expires) failIntent();
   }, 350);
 
   paint();

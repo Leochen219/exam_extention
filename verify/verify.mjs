@@ -263,7 +263,18 @@ try {
   await sendByClick('模拟失败');
   await expectVisible([]);
   await sendByClick('第一题： 为什么  x = 6？');
-  await until(() => page(`document.querySelector('[data-message-id="a-u-2"] .answer-text')?.textContent === '正在推导…'`), '第一题回答流式输出');
+  try {
+    await until(() => page(`document.querySelector('[data-message-id="a-u-2"] .answer-text')?.textContent === '正在推导…'`), '第一题回答流式输出');
+  } catch (failure) {
+    console.error({ errors, selected: await selected(), state: await page(`({
+      path: location.pathname,
+      status: ${control('status')}.textContent,
+      draft: document.querySelector('#prompt-textarea').innerText,
+      disabled: document.querySelector('[data-testid="send-button"]').disabled,
+      turns: Array.from(document.querySelectorAll('#thread [data-message-id]'), node => [node.dataset.messageId, node.innerText])
+    })`) });
+    throw failure;
+  }
   await page(`window.originalFormula = document.querySelector('[data-message-id="a-u-2"] math')`);
   await topic(second);
   await expectVisible([]);
@@ -332,8 +343,17 @@ try {
   }, '遇到包住整个聊天区的未知结构时恢复全部原生消息');
   await page(`(() => { const main = document.querySelector('main'); main.parentElement.replaceWith(main); })()`);
   await expectVisible(q2);
-  await page(`fixtureNavigate('exam-fixture-b')`);
-  await expectVisible(original);
+  await page(`(() => {
+    for (const id of ['u-2', 'a-u-2']) document.querySelector('[data-message-id="' + id + '"]').closest('article').remove();
+  })()`);
+  await settleFrames();
+  await page(`fixtureRebuildOldRoute('exam-fixture-b');
+    append({ id: 'unseen-old-route', role: 'user', text: '旧对话里之前未挂载的历史提问' });`);
+  await until(() => page(`${control('status')}.textContent.includes('无法识别')`), '重建的旧对话混入未见过的历史提问时仍保持回退');
+  await expectVisible([...original, ...q1, ...q2, ...q3, 'unseen-old-route']);
+  assert.equal(await page(`${control('assign')}.disabled`), true);
+  await page('fixtureLoadRoute()');
+  await expectVisible(['original-b', 'outline-b']);
   await until(() => page(`${control('topics')}.querySelectorAll('button').length === 1`), '另一对话的目录独立');
   await page(`fixtureNavigate('exam-fixture-a')`);
   await expectVisible(q2);
@@ -497,9 +517,20 @@ try {
     const reply = document.querySelector('[data-fixture-id="a-u-2"] .answer-text');
     const unrelated = document.querySelector('#fixture-unrelated');
     const form = document.querySelector(${JSON.stringify(timelineComposer)}).closest('form');
+    const replyArea = document.createElement('textarea');
+    const replyForm = document.createElement('form');
+    const fragment = document.createElement('span');
+    reply.replaceChildren(replyArea, replyForm, fragment);
     let step = 0;
     function stream() {
-      reply.replaceChildren(Object.assign(document.createElement('span'), { textContent: '生成片段 ' + step }));
+      const widget = document.createElement('div');
+      widget.setAttribute('contenteditable', String(step % 2 === 0));
+      widget.setAttribute('role', 'textbox');
+      widget.textContent = '生成片段 ' + step;
+      fragment.replaceChildren(widget);
+      replyArea.id = 'fixture-reply-area-' + step;
+      replyArea.setAttribute('role', step % 2 === 0 ? 'textbox' : 'group');
+      replyForm.setAttribute('contenteditable', String(step % 2 === 0));
       unrelated.replaceChildren(document.createElement('div'));
       form.classList.toggle('fixture-streaming');
       form.closest('main').style.setProperty('--fixture-stream-step', String(step));
@@ -552,6 +583,15 @@ try {
   assert.equal((await visibleTimeline()).length, 328);
   await page(`document.documentElement.classList.remove('fixture-root-hide-editor')`);
   await expectTimeline([...q1, ...q3]);
+  await page(`document.querySelector(${JSON.stringify(timelineComposer)}).closest('form').style.visibility = 'hidden'`);
+  await until(() => page(`${control('status')}.textContent.includes('无法识别')`), '保留布局但隐藏的输入框应触发完整聊天');
+  assert.equal((await visibleTimeline()).length, 328);
+  await page(`document.querySelector(${JSON.stringify(timelineComposer)}).closest('form').style.visibility = ''`);
+  await expectTimeline([...q1, ...q3]);
+  await page(`document.querySelector(${JSON.stringify(timelineComposer)}).closest('form').inert = true`);
+  await until(() => page(`${control('status')}.textContent.includes('无法识别')`), '不可交互的输入框应触发完整聊天');
+  await page(`document.querySelector(${JSON.stringify(timelineComposer)}).closest('form').inert = false`);
+  await expectTimeline([...q1, ...q3]);
   await until(() => page(`!document.querySelector(${JSON.stringify(timelineSend)}).disabled`), '长对话的上一条回答完成后才发送相同问句');
 
   const repeatedQuestion = '滚动后相同的问句';
@@ -559,11 +599,16 @@ try {
     const oldQuestion = document.querySelector('[data-fixture-id="long-u-1"]');
     oldQuestion.textContent = ${JSON.stringify(`【当前题目：第 2 题 几何】　${repeatedQuestion}`)};
     window.fixtureOldQuestion = oldQuestion.closest('[data-virtualized-turn]');
+    window.fixtureUnseenQuestion = window.fixtureOldQuestion.cloneNode(true);
+    window.fixtureUnseenQuestion.removeAttribute('data-exam-organizer-hidden');
+    const unseen = window.fixtureUnseenQuestion.querySelector('[data-turn-key]');
+    unseen.dataset.turnKey = 'unseen-history';
+    for (const marker of unseen.querySelectorAll('[data-fixture-id]')) marker.dataset.fixtureId += '-unseen';
     window.fixtureOldQuestion.remove();
   })()`);
   await settleFrames();
   await sendByEnter(repeatedQuestion, timelineComposer);
-  await page(`document.querySelector('#thread').append(window.fixtureOldQuestion)`);
+  await page(`document.querySelector('#thread').append(window.fixtureOldQuestion, window.fixtureUnseenQuestion)`);
   await expectTimeline([...q1, ...q3, 'u-8', 'a-u-8']);
   const assignedRepeated = await until(async () => {
     const result = await command('Extensions.getStorageItems', { id: extensionId, storageArea: 'local' });
@@ -571,7 +616,70 @@ try {
     return assignments['u-8'] === timelineSecondId && assignments;
   }, '新发送的相同问句保存归属');
   assert.equal(assignedRepeated['long-u-1'], undefined);
+  assert.equal(assignedRepeated['unseen-history'], undefined);
   console.log('PASS 长对话中重挂载相同提问只归类新发送的消息');
+
+  await until(() => page(`!document.querySelector(${JSON.stringify(timelineSend)}).disabled`), '相同问句的回复完成');
+  const ambiguousQuestion = '歧义 滚动后相同的问句';
+  await sendByEnter(ambiguousQuestion, timelineComposer);
+  await page(`(() => {
+    const text = ${JSON.stringify(`【当前题目：第 2 题 几何】　${ambiguousQuestion}`)};
+    append({ id: 'ambiguous-one', role: 'user', text });
+    append({ id: 'ambiguous-two', role: 'user', text });
+  })()`);
+  await until(() => page(`${control('status')}.textContent.includes('归属未确认')`), '出现两个可疑问句时停止自动归类');
+  await page(`(() => {
+    document.querySelector('[data-turn-key="ambiguous-two"]').parentElement.remove();
+    const reply = document.createElement('article');
+    reply.setAttribute('data-chatgpt-assistant-response', '');
+    reply.textContent = '旧条目的回复';
+    document.querySelector('[data-turn-key="ambiguous-one"]').append(reply);
+  })()`);
+  await until(() => page(`!!document.querySelector('[data-fixture-id="a-u-10"]')`), '真实的后一条回复出现');
+  const afterAmbiguity = (await command('Extensions.getStorageItems', { id: extensionId, storageArea: 'local' })).data;
+  const ambiguousAssignments = afterAmbiguity['exam-organizer:v1:exam-fixture-timeline'].assignments;
+  assert.equal(ambiguousAssignments['ambiguous-one'], undefined);
+  assert.equal(ambiguousAssignments['u-10'], undefined);
+  console.log('PASS 候选消息出现歧义后即使移走一条也不会误归类');
+
+  const interruptions = [
+    ['interrupted-turn', 'u-12', '单条旧问句消失后重挂'],
+    ['interrupted-viewport', 'u-14', '整个聊天记录消失后重挂'],
+    ['interrupted-batch', 'u-16', '同一次 DOM 更新卸载重挂']
+  ];
+  for (const [historicalId, sentId, description] of interruptions) {
+    await until(() => page(`!document.querySelector(${JSON.stringify(timelineSend)}).disabled`), '上一条回复完成');
+    const interruptedQuestion = `${description} 验证卸载重挂旧问句`;
+    await sendByEnter(interruptedQuestion, timelineComposer);
+    await page(`append({ id: ${JSON.stringify(historicalId)}, role: 'user', text: ${JSON.stringify(`【当前题目：第 2 题 几何】　${interruptedQuestion}`)} })`);
+    await until(async () => (await visibleTimeline()).includes(historicalId), '已经识别到尚未显示回复的候选问句');
+    const detach = `(() => {
+      const row = document.querySelector('[data-turn-key="${historicalId}"]').parentElement;
+      window.fixtureParkedTurns = ${historicalId === 'interrupted-viewport'} ? [...document.querySelector('#thread').children] : [row];
+      window.fixtureParkedTurns.forEach(node => node.remove());
+    })()`;
+    const reattach = `(() => {
+      const reply = document.createElement('article');
+      reply.setAttribute('data-chatgpt-assistant-response', '');
+      reply.textContent = '重挂载后出现的旧回复';
+      window.fixtureParkedTurns.at(-1).firstElementChild.append(reply);
+      document.querySelector('#thread').append(...window.fixtureParkedTurns);
+      window.fixtureRevealSubmitted();
+    })()`;
+    if (historicalId === 'interrupted-batch') await page(`${detach}; ${reattach}`);
+    else {
+      await page(detach);
+      if (historicalId === 'interrupted-viewport') {
+        await until(() => page(`${control('status')}.textContent.includes('无法识别')`), '聊天记录暂时无法识别');
+      } else await settleFrames();
+      await page(reattach);
+    }
+    await until(() => page(`!!document.querySelector('[data-fixture-id="a-${sentId}"]')`), '晚于旧条目的真实发送已出现');
+    await settleFrames();
+    const { data: afterInterruption } = await command('Extensions.getStorageItems', { id: extensionId, storageArea: 'local' });
+    assert.equal(afterInterruption['exam-organizer:v1:exam-fixture-timeline'].assignments[historicalId], undefined, description);
+  }
+  console.log('PASS 行或整个记录卸载、同一次 DOM 更新复用旧节点时不会误归类');
   console.log('PASS 长对话中，流式更新和输入无需重扫，延迟挂载与结构恢复正常');
 
   const geminiId = '0123456789abcdef';

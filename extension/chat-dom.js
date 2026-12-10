@@ -37,6 +37,7 @@
     drainMutations();
     candidates ??= [...document.querySelectorAll(candidateSelector)];
     const eligible = node => node.isConnected && node.getClientRects().length &&
+      getComputedStyle(node).visibility === 'visible' && !node.closest('[inert]') &&
       !node.disabled && !node.readOnly && (node.isContentEditable || node.tagName === 'TEXTAREA');
     if (gemini) {
       const visible = candidates.filter(node => node.matches('chat-window input-area-v2 rich-textarea [contenteditable="true"][role="textbox"]') && eligible(node));
@@ -50,7 +51,7 @@
   }
 
   function affectsComposer(node) {
-    return candidates === null || candidates.some(candidate => node === candidate || node.contains(candidate));
+    return candidates?.some(candidate => node === candidate || node.contains(candidate)) ?? false;
   }
 
   function isComposerCandidate(node) {
@@ -111,11 +112,13 @@
       // This wrapper is the native layout row for both the prompt and the streaming answer.
       const element = wrapper?.hasAttribute('data-virtualized-turn') && wrapper.children.length === 1 ? wrapper : root;
       if (!ExamModel.validId(id) || groups.has(id) || users.length !== 1 || element.contains(input)) return null;
-      groups.set(id, { id, element, user: users[0] });
+      groups.set(id, { id, element, user: users[0], answered: false });
       turns.push({ element, owner: id });
     }
     for (const marker of main.querySelectorAll(`${timelineUser}, ${timelineResponse}`)) {
-      if (!roots.has(marker.closest(timelineTurn))) return null;
+      const root = marker.closest(timelineTurn);
+      if (!roots.has(root)) return null;
+      if (marker.matches(timelineResponse)) groups.get(root.dataset.turnKey).answered = true;
     }
     return groups.size ? { main, input, groups, turns } : null;
   }
@@ -163,8 +166,9 @@
         const id = user.dataset.messageId ?? user.closest('[data-message-id]')?.dataset.messageId;
         if (!ExamModel.validId(id) || groups.has(id)) return null;
         owner = id;
-        groups.set(id, { id, element, user });
+        groups.set(id, { id, element, user, answered: false });
       }
+      if (owner && (kinds.includes('assistant') || declaredRole === 'assistant')) groups.get(owner).answered = true;
       turns.push({ element, owner });
     }
     return groups.size ? { main, input, groups, turns } : null;
@@ -193,8 +197,21 @@
       const target = record.target;
       if (record.type === 'attributes') {
         const name = record.attributeName;
-        if (['id', 'data-testid', 'data-composer-placement', 'data-chatgpt-composer', 'data-thread-find-composer', 'data-composer-markdown', 'contenteditable', 'role'].includes(name) &&
-            (affectsComposer(target) || target.matches('#prompt-textarea, textarea, form, [data-composer-markdown], rich-textarea, rich-textarea *'))) composerStructural = true;
+        const oldOrCurrent = value => record.oldValue === value || target.getAttribute(name) === value;
+        const nativeEditorContext = gemini
+          ? Boolean(target.closest('chat-window input-area-v2 rich-textarea'))
+          : target.matches('#prompt-textarea, textarea[data-testid="prompt-textarea"], [data-composer-markdown]');
+        const relevantComposerAttribute = gemini
+          ? nativeEditorContext && ((name === 'contenteditable' && target.hasAttribute('role')) ||
+              (name === 'role' && target.hasAttribute('contenteditable')))
+          : (name === 'id' && oldOrCurrent('prompt-textarea')) ||
+            (name === 'data-testid' && target.matches('textarea') && oldOrCurrent('prompt-textarea')) ||
+            (name === 'data-composer-markdown' && (target.closest(chatForm) || affectsComposer(target))) ||
+            (['data-chatgpt-composer', 'data-thread-find-composer'].includes(name) && target.matches('form') &&
+              (record.oldValue !== null || target.hasAttribute(name))) ||
+            (name === 'data-composer-placement' && target.matches(chatForm)) ||
+            (name === 'contenteditable' && nativeEditorContext);
+        if (relevantComposerAttribute) composerStructural = true;
         if (name === 'data-testid') {
           if (markerTestId(record.oldValue) || markerTestId(target.getAttribute(name))) structural = true;
         } else if (name === 'id') {
@@ -211,7 +228,7 @@
                 target.closest('rich-textarea'))) structural = true;
         } else if (name === 'disabled' || name === 'readonly') {
           if (target.matches(composerSelector)) layout = true;
-        } else if (name === 'class' || name === 'style' || name === 'hidden') {
+        } else if (name === 'class' || name === 'style' || name === 'hidden' || name === 'inert') {
           if (name === 'class') {
             const rowWas = /(?:^|\s)conversation-container(?:\s|$)/.test(record.oldValue ?? '');
             const rowIs = target.classList.contains('conversation-container');
@@ -226,10 +243,14 @@
         }
       } else if (record.type === 'childList') {
         const changedNodes = [...record.addedNodes, ...record.removedNodes];
-        const composerStructure = '#prompt-textarea, textarea[data-testid="prompt-textarea"], form[data-chatgpt-composer], form[data-thread-find-composer="true"], [data-composer-markdown], chat-window, input-area-v2, rich-textarea, [contenteditable][role]';
+        const composerStructure = gemini
+          ? 'chat-window, input-area-v2, rich-textarea, chat-window input-area-v2 rich-textarea [contenteditable][role]'
+          : '#prompt-textarea, textarea[data-testid="prompt-textarea"], form[data-chatgpt-composer], form[data-thread-find-composer="true"], [data-composer-markdown]';
         if (changedNodes.some(node => node.nodeType === Node.ELEMENT_NODE &&
             (node.matches(composerStructure) || node.querySelector(composerStructure) ||
-              (candidates && candidates.some(candidate => node === candidate || node.contains(candidate)))))) composerStructural = true;
+              (candidates && candidates.some(candidate => node === candidate || node.contains(candidate))) ||
+              (gemini && target.nodeType === Node.ELEMENT_NODE && target.closest('chat-window input-area-v2 rich-textarea') &&
+                (node.matches('[contenteditable][role]') || node.querySelector('[contenteditable][role]')))))) composerStructural = true;
         // A detached Gemini editor no longer matches a selector requiring its
         // rich-textarea ancestor. Plain typing inside it does not change identity.
         if (gemini && target.nodeType === Node.ELEMENT_NODE && target.closest('rich-textarea') &&
