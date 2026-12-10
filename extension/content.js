@@ -12,6 +12,7 @@
   let status = '';
   let statusTimer;
   let frame;
+  let cachedKey = null, cachedThread = null, cachedComposer = null, structureDirty = true;
 
   const draft = ExamDraft.create();
 
@@ -65,6 +66,10 @@
     const stale = lastThread?.groups ?? conversation?.stale;
     const current = { key, stale, base: ExamModel.empty(), pending: [], ready: false, failed: false };
     conversation = current;
+    cachedKey = key;
+    cachedThread = null;
+    cachedComposer = null;
+    structureDirty = true;
     lastThread = null;
     intent = null;
     selection = '';
@@ -98,7 +103,7 @@
     const current = conversation;
     if (!current?.ready || current.key !== ExamChat.key()) return;
     current.pending.push(operation);
-    if (recognize(current) && ['select', 'open', 'includeTopic', 'rename', 'delete'].includes(operation.type))
+    if (['select', 'open', 'includeTopic', 'rename', 'delete'].includes(operation.type) && recognize(current))
       draft.sync(ExamChat.composer(), viewState(current), true);
     if (redraw) paint();
     chrome.runtime.sendMessage({ type: 'exam-organizer:update', key: current.key, operation }).then(result => {
@@ -114,11 +119,21 @@
 
   function recognize(current) {
     if (!current.key) return null;
-    const thread = ExamChat.read();
-    if (!thread) return null;
+    // Event handlers may run before MutationObserver's microtask, including a
+    // synchronous remount followed by a send or input event.
+    processMutations(observer.takeRecords());
+    if (cachedKey === current.key && !structureDirty) return cachedThread;
+    cachedKey = current.key;
+    structureDirty = false;
+    cachedComposer = ExamChat.composer();
+    const thread = ExamChat.read(cachedComposer);
     // Single-page navigation can change the URL while the old thread is still mounted.
-    if (current.stale && [...thread.groups].some(([id, group]) => current.stale.get(id)?.user === group.user)) return null;
+    if (!thread || (current.stale && [...thread.groups].some(([id, group]) => current.stale.get(id)?.user === group.user))) {
+      cachedThread = null;
+      return null;
+    }
     current.stale = null;
+    cachedThread = thread;
     return thread;
   }
 
@@ -144,9 +159,10 @@
     const thread = recognize(current);
     if (thread) lastThread = thread;
     confirmSend(thread, current);
-    draft.observe(ExamChat.composer());
+    const input = ExamChat.composer();
+    draft.observe(input);
     const state = current.key ? viewState(current) : { ...ExamModel.empty(), open: standaloneOpen };
-    draft.passive(ExamChat.composer(), current.ready && thread ? state : null);
+    draft.passive(input, current.ready && thread ? state : null);
     previous = ExamChat.filter(current.ready ? thread : null, state, previous);
     let message = status;
     if (!current.key) message ||= `在 ${ExamChat.siteName} 上传试卷后，可一键填入大纲提示。`;
@@ -175,11 +191,11 @@
   }
 
   document.addEventListener('input', event => {
-    if (conversation?.ready && conversation.key === ExamChat.key() && recognize(conversation))
+    if (conversation?.ready && conversation.key === ExamChat.key() && ExamChat.isComposerCandidate(event.target) && event.target === ExamChat.composer() && recognize(conversation))
       draft.input(event, viewState(conversation));
   }, true);
   document.addEventListener('compositionstart', event => {
-    if (conversation?.ready && conversation.key === ExamChat.key() && event.target === ExamChat.composer() && recognize(conversation))
+    if (conversation?.ready && conversation.key === ExamChat.key() && ExamChat.isComposerCandidate(event.target) && event.target === ExamChat.composer() && recognize(conversation))
       draft.begin(event.target);
   }, true);
   document.addEventListener('compositionend', event => {
@@ -229,15 +245,29 @@
     queuePaint();
   });
 
-  new MutationObserver(records => {
-    if (intent || records.some(record => record.type !== 'characterData')) queuePaint();
-  }).observe(document.body, {
-    childList: true, subtree: true, characterData: true, attributes: true,
+  function processMutations(records) {
+    if (!records.length) return;
+    const { structural, layout, userTextChanged } = ExamChat.mutations(records, cachedThread);
+    const composerChanged = layout && !structureDirty && ExamChat.composer() !== cachedComposer;
+    if (structural || composerChanged) structureDirty = true;
+    if (structural || composerChanged || userTextChanged) queuePaint();
+  }
+  const observer = new MutationObserver(processMutations);
+  observer.observe(document.body, {
+    childList: true, subtree: true, characterData: true, attributes: true, attributeOldValue: true,
     attributeFilter: ['data-message-author-role', 'data-message-id', 'data-testid', 'data-turn', 'id', 'contenteditable',
-      'data-turn-key', 'data-user-message-bubble', 'data-chatgpt-assistant-response', 'data-composer-placement']
+      'data-turn-key', 'data-user-message-bubble', 'data-chatgpt-assistant-response', 'data-composer-placement',
+      'data-chatgpt-composer', 'data-thread-find-composer', 'data-composer-markdown', 'data-virtualized-turn',
+      'role', 'class', 'style', 'hidden', 'disabled', 'readonly']
   });
   window.addEventListener('popstate', queuePaint);
   window.addEventListener('pageshow', queuePaint);
+  window.addEventListener('resize', () => {
+    if (!structureDirty && ExamChat.composer() !== cachedComposer) {
+      structureDirty = true;
+      queuePaint();
+    }
+  });
   setInterval(() => {
     if (conversation?.key !== ExamChat.key()) queuePaint();
     if (intent && Date.now() > intent.expires) intent = null;

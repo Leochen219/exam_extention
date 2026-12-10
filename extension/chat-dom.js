@@ -34,6 +34,12 @@
     return visible.length === 1 ? visible[0] : null;
   });
 
+  function isComposerCandidate(node) {
+    return Boolean(node?.matches?.(gemini
+      ? 'chat-window input-area-v2 rich-textarea [contenteditable="true"][role="textbox"]'
+      : `${composerSelector}, ${threadComposer}, ${homeComposer}`));
+  }
+
   function isSendButton(button) {
     if (!button || button.disabled || button.getAttribute('aria-disabled') === 'true') return false;
     if (gemini) return gemini.isSendButton(button);
@@ -67,8 +73,7 @@
     return value.normalize('NFC').replace(/[\u200B\uFEFF]/g, '').replace(/\s+/g, ' ').trim();
   }
 
-  function read() {
-    const input = composer();
+  function read(input = composer()) {
     if (!input) return null;
     if (gemini) return gemini.read(input);
     return input.matches(threadComposer) ? readTimeline(input) : readLegacy(input);
@@ -146,6 +151,78 @@
     return groups.size ? { main, input, groups, turns } : null;
   }
 
+  // Mutation classification is deliberately structural: answer text and UI updates
+  // do not change ownership, but removed/reparented subtrees can contain turns.
+  const structureSelector = [roleSelector, composerSelector, turnSelector, chatForm, chatEditor,
+    timelineTurn, timelineUser, timelineResponse, 'main', 'chat-window', '#chat-history',
+    'input-area-v2', 'rich-textarea', '.conversation-container', 'user-query', 'model-response'].join(', ');
+  const structureAttributes = new Set(['data-message-author-role', 'data-message-id', 'data-testid', 'data-turn',
+    'contenteditable', 'data-turn-key', 'data-user-message-bubble', 'data-chatgpt-assistant-response',
+    'data-composer-placement', 'data-chatgpt-composer', 'data-thread-find-composer',
+    'data-composer-markdown', 'data-virtualized-turn', 'role']);
+  const containsStructure = node => node.nodeType === Node.ELEMENT_NODE &&
+    (node.matches(structureSelector) || Boolean(node.querySelector(structureSelector)));
+
+  function mutations(records, thread) {
+    let structural = false, layout = false, userTextChanged = false;
+    const userSelector = '[data-message-author-role="user"], ' + timelineUser + ', user-query';
+    const inUser = node => (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest(userSelector);
+    const markerTestId = value => value === 'prompt-textarea' || (value ?? '').startsWith('conversation-turn-');
+    const composerIn = composerSelector + ', ' + threadComposer + ', ' + homeComposer +
+      ', chat-window input-area-v2 rich-textarea [contenteditable="true"][role="textbox"]';
+    const assistantContent = '[data-message-author-role="assistant"], ' + timelineResponse + ', model-response';
+    for (const record of records) {
+      const target = record.target;
+      if (record.type === 'attributes') {
+        const name = record.attributeName;
+        if (name === 'data-testid') {
+          if (markerTestId(record.oldValue) || markerTestId(target.getAttribute(name))) structural = true;
+        } else if (name === 'id') {
+          if (target.matches('.conversation-container') ||
+              /^(?:prompt-textarea|chat-history)$/.test(record.oldValue ?? '') ||
+              /^(?:prompt-textarea|chat-history)$/.test(target.id)) structural = true;
+        } else if (structureAttributes.has(name)) {
+          // These attributes define the recognized structure. Changes to
+          // contenteditable and role are relevant only for composer candidates.
+          if (name !== 'contenteditable' && name !== 'role') structural = true;
+          else if (target === thread?.input || target.matches(composerIn) ||
+              (name === 'contenteditable' && target.matches('#prompt-textarea, [data-composer-markdown], rich-textarea *')) ||
+              (name === 'role' && (record.oldValue === 'textbox' || target.getAttribute('role') === 'textbox') &&
+                target.closest('rich-textarea'))) structural = true;
+        } else if (name === 'disabled' || name === 'readonly') {
+          if (target.matches(composerSelector)) layout = true;
+        } else if (name === 'class' || name === 'style' || name === 'hidden') {
+          if (name === 'class') {
+            const rowWas = /(?:^|\s)conversation-container(?:\s|$)/.test(record.oldValue ?? '');
+            const rowIs = target.classList.contains('conversation-container');
+            if (rowWas !== rowIs) structural = true;
+          }
+          if (target === thread?.input || target.contains(thread?.input) ||
+              // Assistant streaming styles cannot affect a recognized composer.
+              ((!thread || !target.closest(assistantContent)) && target.querySelector(composerIn))) layout = true;
+          if (gemini && name === 'class' && inUser(target)) {
+            const oldClasses = (record.oldValue ?? '').split(/\s+/);
+            if (['query-text', 'query-text-line'].some(name =>
+              oldClasses.includes(name) !== target.classList.contains(name))) userTextChanged = true;
+          }
+        }
+      } else if (record.type === 'childList') {
+        const changedNodes = [...record.addedNodes, ...record.removedNodes];
+        // A detached Gemini editor no longer matches a selector requiring its
+        // rich-textarea ancestor. Plain typing inside it does not change identity.
+        if (gemini && target.nodeType === Node.ELEMENT_NODE && target.closest('rich-textarea') &&
+            changedNodes.some(node => node.nodeType === Node.ELEMENT_NODE &&
+              (node.matches('[contenteditable="true"][role="textbox"]') ||
+                node.querySelector('[contenteditable="true"][role="textbox"]')))) layout = true;
+        if (changedNodes.some(containsStructure) ||
+            (target.nodeType === Node.ELEMENT_NODE && target.hasAttribute('data-virtualized-turn') &&
+              (target.querySelector(timelineTurn) || [...record.removedNodes].some(containsStructure)))) structural = true;
+        if (inUser(target)) userTextChanged = true;
+      } else if (record.type === 'characterData' && inUser(target)) userTextChanged = true;
+    }
+    return { structural, layout, userTextChanged };
+  }
+
   function userText(group) {
     if (gemini) return gemini.userText(group.user, text);
     return text(group.user.querySelector('.whitespace-pre-wrap') ?? group.user);
@@ -157,7 +234,7 @@
       for (const { element, owner } of thread.turns) {
         if (state.assignments[owner] !== state.active) {
           hidden.add(element);
-          element.toggleAttribute(hiddenAttr, true);
+          if (!previous.hidden.has(element) || !element.hasAttribute(hiddenAttr)) element.toggleAttribute(hiddenAttr, true);
         }
       }
     }
@@ -166,9 +243,9 @@
     }
     const main = thread && state?.open ? thread.main : null;
     if (previous.main !== main) previous.main?.removeAttribute(railAttr);
-    main?.toggleAttribute(railAttr, true);
+    if (main && (previous.main !== main || !main.hasAttribute(railAttr))) main.toggleAttribute(railAttr, true);
     return { hidden, main };
   }
 
-  globalThis.ExamChat = { siteName, key, composer, hasSendButton, isComposerSend, text, normalize, read, userText, filter };
+  globalThis.ExamChat = { siteName, key, composer, hasSendButton, isComposerSend, text, normalize, read, userText, filter, mutations, isComposerCandidate };
 })();

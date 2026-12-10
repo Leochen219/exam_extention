@@ -167,10 +167,18 @@
     send.disabled = true;
     const id = `u-${messages.length}`;
     const role = 'user';
+    const delayedGeminiClass = gemini && original.endsWith('延迟识别 Gemini 用户提问');
     setTimeout(() => {
       const user = {id, role, text: original};
       messages.push(user);
-      append(user);
+      if (original.endsWith('延迟显示用户提问')) {
+        const body = append({ ...user, text: '\u200B' });
+        setTimeout(() => { body.firstChild.data = original; }, 45);
+      } else if (delayedGeminiClass) {
+        const body = append(user);
+        body.classList.remove('query-text-line');
+        setTimeout(() => { body.classList.add('query-text-line'); }, 45);
+      } else append(user);
       save(messages);
     }, 100);
     setTimeout(() => {
@@ -183,7 +191,7 @@
         save(messages);
         send.disabled = false;
       }, 750);
-    }, 200);
+    }, delayedGeminiClass ? 500 : 200);
   }
 
   composer.closest('form').addEventListener('submit', submit);
